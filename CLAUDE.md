@@ -595,8 +595,18 @@ Rules that came out of it:
 - **Faulting-PC lookup without a board:** `arm-none-eabi-objdump -d --start-address=
   <pc-0x20> --stop-address=<pc+0x20> build/firmware.elf`, or `nm -n` and find the last
   symbol below the PC. The hardware-stacked frame is `R0, R1, R2, R3, R12, LR, PC,
-  xPSR`, so `x/8wx $sp` in a handler that pushes nothing puts the **7th word** at the
-  faulting instruction.
+  xPSR`, so `x/8wx <frame>` in a handler that pushes nothing puts the **7th word** at the
+  faulting instruction - **but `<frame>` is not `$sp`.** The core stacks the frame on
+  whichever stack was active when the fault hit, and `$sp` inside any handler is MSP.
+  Through Phase 1 those were the same stack (`SPSEL` = 0), so `x/8wx $sp` worked by
+  accident of configuration. Once tasks run on PSP, a task fault stacks on PSP and
+  `x/8wx $sp` decodes stale MSP contents - plausible, self-consistent, fictional.
+  **Read `print/x $lr` first.** EXC_RETURN bit 2 names the stack: clear -> `$msp`,
+  set -> `$psp` (`0xFFFFFFF1` handler/MSP, `0xFFFFFFF9` thread/MSP, `0xFFFFFFFD`
+  thread/PSP). Bit 3 clear means the fault was *inside a handler* - a fault in PendSV
+  itself lands on MSP even though the tasks live on PSP. Then `x/8wx $psp` or
+  `x/8wx $msp`, never bare `$sp`. Phase 7's real `HardFault_Handler` has to make the
+  same decision in code, first thing, before its prologue moves MSP.
 
 ### Phase 1 step 3 - COMPLETE (verified on hardware, 2026-09-10) -> **Phase 1 is done**
 
