@@ -124,7 +124,17 @@ SysTick `0xf0`, SVC `0x00`. `m_task_create(fn)` in `m_port.c` forges a frame per
 both frames dumped correct word for word: markers in order, `LR` = `m_trap_function` (odd),
 `PC` = the task (even), `xPSR` = `0x01000000`, saved pointers 512 B apart. `main.c`
 registers `blink` (LD2, sends `A`) and `count` (`volatile` local counter, sends `B`);
-neither runs yet. Image: **6624 / 96 / 2416**. Next: step 5 (SVC launch).
+6624 / 96 / 2416.
+
+**Step 5 done, verified on hardware (2026-12-25): `blink` runs as a real task, launched
+by `svc 0` from `m_kernel_start`.** At `break *blink`: `r4-r11` hold their markers, `sp` =
+`psp` = `0x20000268` (top of row 0), `lr` = `m_trap_function`, `control` = `0x2`. LD2
+blinks and `A` prints; `count` never runs yet. Image: **4888 / 96 / 2416** (smaller because
+no `printf` with a `%` is left). Next: step 7 (PendSV, pended by hand from GDB).
+
+**Two startup items deferred, both due before step 8** (nothing pends PendSV until then):
+move the SysTick enable from `m_kernel_start` into the SVC handler (step 6), and reset MSP
+right before the `svc` (reclaims 48 bytes: `msp` read `0x20003fd0` in `blink`).
 
 **Clean build fixed (2026-12-24).** `-Wmissing-prototypes` was rejecting `_write` and
 `SysTick_Handler`; both now have prototypes in their own `.c`. Clean build verified at

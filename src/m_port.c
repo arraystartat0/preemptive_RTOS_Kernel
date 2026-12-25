@@ -60,6 +60,17 @@ void m_task_create(void (*task_function)(void)) {
     task_count++; // Increment the task count
 }
 
+__attribute__((naked)) void SVC_Handler(void) {
+    __asm volatile (
+        "ldr r0, =task_stack_pointers\n" // Load the address of task_stack_pointers into r0
+        "ldr r0, [r0]\n" // Load the current task's stack pointer into r0
+        "ldmia r0!, {r4-r11}\n" // Restore r4-r11 from the stack
+        "msr psp, r0\n" // Update the Process Stack Pointer (PSP) with the restored stack pointer
+        "ldr lr, =0xFFFFFFFD\n" // Set the Link Register (LR) to indicate return to Thread mode using PSP
+        "bx lr\n" // Branch to the address in LR (return from exception)
+    );
+}
+
 _Static_assert(SYSTICK_RELOAD_VALUE <= 0xFFFFFF, "SysTick reload value exceeds 24 bits");
 _Static_assert(SYSTICK_RELOAD_VALUE != 0, "SysTick reload value must be greater than zero");
 _Static_assert(M_CORE_CLOCK_HZ % M_TICK_RATE_HZ == 0, "M_CORE_CLOCK_HZ must be divisible by M_TICK_RATE_HZ for proper SysTick operation");
@@ -68,6 +79,13 @@ static volatile uint32_t tick_count = 0;
 static bool kernel_running = false;
 
 void m_kernel_start(void) {
+    if (task_count != NUM_TASKS) {
+        // Not all tasks have been created, cannot start the kernel
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
     // Set the reload value for the SysTick timer
     SysTick->LOAD = SYSTICK_RELOAD_VALUE;
     // Reset the current value of the SysTick timer
@@ -79,6 +97,8 @@ void m_kernel_start(void) {
     // Enable SysTick timer, its interrupt, and select processor clock (HCLK)
     SysTick->CTRL = SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_CLKSOURCE_Msk;
     kernel_running = true; // Mark the kernel as running
+    __asm volatile("svc 0\n"); // Trigger SVC to start the first task
+    m_trap_function(); // Should never reach here; if it does, trap
 }
 
 void SysTick_Handler(void) {

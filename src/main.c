@@ -80,23 +80,11 @@ int main(void){
     gpio_init_output(GPIOA, 5); // Initialize PA5 as output
     
     uart2_init();
+    // todo: understand what this does: and why we couldn't just use printf earlier.
+    setvbuf(stdout, NULL, _IONBF, 0);   
     m_task_create(blink);
     m_task_create(count);
+    printf("Merry Christmas!\r\n"); 
+    printf("Booting RTOS Kernel\r\n");    
     m_kernel_start();
-    // todo: understand what this does: and why we couldn't just use printf earlier.
-    setvbuf(stdout, NULL, _IONBF, 0);
-    int counter = 0;
-    printf("Booted RTOS Kernel\r\n");    
-    printf("Merry Christmas!\r\n");    
-    // Safely proceed with hardware init and application code
-    while (1) {
-        // Main loop
-        counter += 1;
-        printf("%d\r\n", counter);
-        gpio_write_pin(GPIOA, 5, GPIO_HIGH); // Set PA5 high
-        // Add a simple delay to make the LED toggle visible
-        delay_ticks(M_MS_TO_TICKS(250)); // Delay for 250 milliseconds
-        gpio_write_pin(GPIOA, 5, GPIO_LOW); // Set PA5 low
-        delay_ticks(M_MS_TO_TICKS(250)); // Delay for 250 milliseconds
-    }
 }
