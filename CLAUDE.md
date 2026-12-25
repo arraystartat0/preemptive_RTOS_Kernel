@@ -112,7 +112,10 @@ What those phases settled that still applies:
 
 **Phase 2 - the context switch.** See "Phase 2, the plan" below for the brief, and
 "Phase 2 design review" right after it for the decisions made and the 10-step build
-order. Design Q&A done (2026-12-24); no code written yet. Next: step 0 (module layout).
+order. **Step 0 done, verified on hardware (2026-12-24)**: the kernel owns SysTick
+through `m_kernel.h` / `m_port.c`, `systick.c`/`.h` are deleted, serial output is
+unchanged, and `delay_ticks` before `m_kernel_start` traps at its `__BKPT`. Image:
+**6236 text / 96 data / 1376 bss**. Next: step 1 (PendSV priority).
 
 **Clean build fixed (2026-12-24).** `-Wmissing-prototypes` was rejecting `_write` and
 `SysTick_Handler`; both now have prototypes in their own `.c`. Clean build verified at
@@ -207,7 +210,7 @@ section of the Phase 0-1 notes says why not before).
   60 s and HSI is +/-1%. The 60620/60 s reading is *consistent with* 1 kHz and proves
   nothing finer. A real number needs a better reference - an argument for HSE.
 - In gdb, a `static` file-scope variable needs the file qualifier:
-  `print 'systick.c'::tick_count`. `tick_count` is at `0x20000064`.
+  `print 'm_port.c'::tick_count`. `tick_count` is at `0x20000064`.
 - **`(gdb)` and `>` in notes are prompts, not part of the command.** For a one-shot
   from PowerShell: `arm-none-eabi-gdb -batch -ex "x/a 0x0800003c" build/firmware.elf`.
 - **A watchpoint halts the target by itself** - no Ctrl+C. `watch *(uint32_t *)ADDR`,
@@ -243,7 +246,7 @@ section of the Phase 0-1 notes says why not before).
 
 ---
 
-## Project layout (actual, as of Phase 1 complete)
+## Project layout (actual, as of Phase 2 step 0)
 
 ```
 preemptive_rtos_kernel/
@@ -252,16 +255,19 @@ preemptive_rtos_kernel/
 │   └── Device/ST/STM32F3xx/Include/ (stm32f302x8.h, stm32f3xx.h)
 ├── src/
 │   ├── clock.h     (SYSCLK/HPRE/PPRE1 inputs; HCLK_HZ + PCLK1_HZ derived; asserts)
-│   ├── delay.c     (delay_ticks - spin on the tick counter, __BKPT if SysTick is off)
+│   ├── delay.c     (delay_ticks - spins on the kernel tick; __BKPT before start or in an ISR)
 │   ├── delay.h     (delay_ticks decl only)
 │   ├── gpio.c      (gpio_init_output, gpio_write_pin via BSRR/BRR; static port->AHBENR
 │   │                lookup; __BKPT on bad port or pin)
 │   ├── gpio.h      (GPIO_state enum, the two decls; pin is an index, not a mask)
 │   ├── main.c      (.data/.bss acceptance checks, blinky through the driver, printf loop)
+│   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_kernel_start,
+│   │                m_kernel_get_tick_count, m_kernel_is_running)
+│   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ)
+│   ├── m_port.c    (reload value + its 3 asserts, start, SysTick_Handler; tick_count and
+│   │                kernel_running are static here)
+│   ├── m_port.h    (internal: handler prototypes)
 │   ├── startup.s
-│   ├── systick.c   (reload value + its 3 asserts, init, handler, systick_get_tick_count,
-│   │                is_systick_initialized; tick_count is static here)
-│   ├── systick.h   (TICK_RATE_HZ, MS_PER_SECOND, MS_TO_TICKS, TICKS_TO_MS, decls)
 │   ├── uart.c      (uart2_init, uart2_putc, _write)
 │   └── uart.h
 ├── docs/
@@ -282,12 +288,14 @@ Phase 3 adds `src/kernel/`.
 **The .h/.c split rule being applied here:** C has no access control. `#include` is
 literal text substitution, and a macro defined in a `.c` has no linkage and never
 reaches the object file. So "private" is enforced *only* by which file you type it in.
-Test: does anything outside this module need it? `TICK_RATE_HZ` and the conversions
-are public contract -> header. `SYSTICK_RELOAD_VALUE` is the arithmetic that happens to
-satisfy that contract, and only `systick.c` programs `LOAD` -> `.c`. **An assert lives
-with the thing it guards**, which is why the clock-tree exactness asserts sit in
-`clock.h` and the reload asserts sit in `systick.c`. Once the reload moved out,
-`systick.h` needed nothing from `clock.h` and the include went with it.
+Test: does anything outside this module need it? The ms/tick conversions are public
+contract -> `m_kernel.h`. `SYSTICK_RELOAD_VALUE` is the arithmetic that happens to satisfy
+that contract, and only `m_port.c` programs `LOAD` -> `.c`. **An assert lives with the
+thing it guards**, which is why the clock-tree exactness asserts sit in `clock.h` and the
+reload asserts sit in `m_port.c`.
+
+Include direction: `clock.h` (board facts) -> `m_kernel_config.h` -> kernel. `clock.h`
+never includes a kernel file, because `uart.c` needs it with or without the kernel.
 
 ### openocd.cfg
 
@@ -591,7 +599,8 @@ explicitly after Phase 2.
       Phase 4 when `m_task_delay` replaces it. Traps before start and in ISRs now.
   - Still open: offer an app tick hook (FreeRTOS `vApplicationTickHook`) now or later.
 
-**Earlier-phase changes forced by the decisions above** (to make in step 0)
+**Earlier-phase changes forced by the decisions above** (all made in step 0; `-I` was not
+needed while everything is in `src/`)
 
 - `systick.c` / `systick.h`: handler, `tick_count`, init and priority setup move into
   the kernel; files deleted once empty.

@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "uart.h"
-#include "systick.h"
+#include "m_kernel.h"
 #include "delay.h"
 #include "gpio.h"
 
@@ -61,11 +61,12 @@ int main(void){
     gpio_init_output(GPIOA, 5); // Initialize PA5 as output
     
     uart2_init();
-    systick_init();
+    m_kernel_start();
     // todo: understand what this does: and why we couldn't just use printf earlier.
     setvbuf(stdout, NULL, _IONBF, 0);
     int counter = 0;
-    printf("booted RTOS Kernel\r\n");    
+    printf("Booted RTOS Kernel\r\n");    
+    printf("Merry Christmas!\r\n");    
     // Safely proceed with hardware init and application code
     while (1) {
         // Main loop
@@ -73,8 +74,8 @@ int main(void){
         printf("%d\r\n", counter);
         gpio_write_pin(GPIOA, 5, GPIO_HIGH); // Set PA5 high
         // Add a simple delay to make the LED toggle visible
-        delay_ticks(MS_TO_TICKS(250)); // Delay for 250 milliseconds
+        delay_ticks(M_MS_TO_TICKS(250)); // Delay for 250 milliseconds
         gpio_write_pin(GPIOA, 5, GPIO_LOW); // Set PA5 low
-        delay_ticks(MS_TO_TICKS(250)); // Delay for 250 milliseconds
+        delay_ticks(M_MS_TO_TICKS(250)); // Delay for 250 milliseconds
     }
 }
