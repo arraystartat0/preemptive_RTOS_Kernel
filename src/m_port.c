@@ -67,6 +67,9 @@ __attribute__((naked)) void SVC_Handler(void) {
         "ldmia r0!, {r4-r11}\n" // Restore r4-r11 from the stack
         "msr psp, r0\n" // Update the Process Stack Pointer (PSP) with the restored stack pointer
         "ldr lr, =0xFFFFFFFD\n" // Set the Link Register (LR) to indicate return to Thread mode using PSP
+        "ldr r1, =0xE000E010\n" // Load the address of SysTick's control register (SysTick->CTRL)
+        "ldr r2, =0x00000007\n" // ENABLE (bit 0) | TICKINT (bit 1) | CLKSOURCE = HCLK (bit 2)
+        "str r2, [r1]\n" // Start the tick here: nothing at SysTick's priority can run until this handler returns into the first task
         "bx lr\n" // Branch to the address in LR (return from exception)
     );
 }
@@ -115,10 +118,13 @@ void m_kernel_start(void) {
     NVIC_SetPriority(SysTick_IRQn, (1UL << __NVIC_PRIO_BITS) - 1); // Set to lowest priority
     // Set PendSV to lowest priority for context switching
     NVIC_SetPriority(PendSV_IRQn, (1UL << __NVIC_PRIO_BITS) - 1);
-    // Enable SysTick timer, its interrupt, and select processor clock (HCLK)
-    SysTick->CTRL = SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_CLKSOURCE_Msk;
     kernel_running = true; // Mark the kernel as running
-    __asm volatile("svc 0\n"); // Trigger SVC to start the first task
+    __asm volatile ("ldr r0, =0xE000ED08\n"
+                   "ldr r0, [r0]\n"
+                   "ldr r0, [r0]\n" // todo: understand what this does.
+                   "msr msp, r0\n" // Set Main Stack Pointer (MSP) to the initial stack pointer
+                   "svc 0\n"
+                   ); // Trigger SVC to start the first task
     m_trap_function(); // Should never reach here; if it does, trap
 }
 

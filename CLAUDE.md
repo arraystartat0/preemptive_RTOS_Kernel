@@ -142,9 +142,11 @@ and `r8-r11`, because both tasks hold identical markers - that is step 9. `curre
 and `task_stack_pointers` are `__attribute__((used))`: they are read only from asm, and at
 `-O2` GCC deletes the array otherwise. Next: the two deferred items, then step 8.
 
-**Two startup items deferred, both due before step 8** (nothing pends PendSV until then):
-move the SysTick enable from `m_kernel_start` into the SVC handler (step 6), and reset MSP
-right before the `svc` (reclaims 48 bytes: `msp` read `0x20003fd0` in `blink`).
+**Two startup items written, not yet run on the board (2026-12-25):** SysTick is enabled in
+`SVC_Handler` (step 6), and MSP is reset from the vector table right before the `svc`.
+Expect `msp` = `0x20003fe0` at `break *blink`, not `0x20004000`: the `svc` pushes its own
+32-byte frame on MSP and nothing ever pops it, since the return is to PSP. It was
+`0x20003fd0`, so the reset reclaims 16 bytes here; more if `main` ever uses more stack.
 
 **Clean build fixed (2026-12-24).** `-Wmissing-prototypes` was rejecting `_write` and
 `SysTick_Handler`; both now have prototypes in their own `.c`. Clean build verified at
