@@ -2,6 +2,8 @@
 #include "stm32f3xx.h" // dispatcher
 #include "clock.h"
 
+void SysTick_Handler(void);
+
 // reload value for SysTick timer
 #define SYSTICK_RELOAD_VALUE ((HCLK_HZ / TICK_RATE_HZ) - 1)
 

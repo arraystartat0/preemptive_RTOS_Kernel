@@ -3,6 +3,8 @@
 #include <sys/types.h>
 #include "clock.h"
 
+__ssize_t _write(int fd, const void *buf, __ssize_t nbyte);
+
 #define BAUD_RATE 115200U // Baud rate for UART communication from ST's docs
 
 void uart2_init(void){

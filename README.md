@@ -49,7 +49,8 @@ preemptive_rtos_kernel/
 ├── linker.ld
 ├── openocd.cfg
 ├── Makefile
-├── CLAUDE.md                        working notes, phase plan, detailed status
+├── CLAUDE.md                        working notes, phase plan, current status
+├── docs/phase-0-1-notes.md          record of the finished phases, traps included
 └── README.md
 ```
 
@@ -209,8 +210,9 @@ registers on exception entry; the handler's job is the other eight (`R4–R11`) 
 swap between MSP and PSP. Plan and expected fault sequence are in
 [CLAUDE.md](CLAUDE.md).
 
-See [CLAUDE.md](CLAUDE.md) for detailed working notes, including the traps hit along the
-way and how each was found.
+See [CLAUDE.md](CLAUDE.md) for current working notes, and
+[docs/phase-0-1-notes.md](docs/phase-0-1-notes.md) for the traps hit in Phases 0 and 1 and
+how each was found.
 
 ---
 
