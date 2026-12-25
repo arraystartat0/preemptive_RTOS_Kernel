@@ -13,7 +13,7 @@ _Static_assert(STACK_SIZE % 8 == 0, "STACK_SIZE must be a multiple of 8 bytes fo
 
 static uint32_t task_stacks[NUM_TASKS][TASK_STACK_SIZE] __attribute__((aligned(8))); // Stack memory for each task
 
-static uint32_t *task_stack_pointers[NUM_TASKS]; // Pointer to the top of the stack for the tasks
+__attribute__((used)) static uint32_t *task_stack_pointers[NUM_TASKS]; // Pointer to the top of the stack for the tasks
 
 _Static_assert(STACK_SIZE > 64, "STACK_SIZE must be greater than 64 bytes");
 _Static_assert(NUM_TASKS > 0, "NUM_TASKS must be greater than zero");
@@ -70,6 +70,27 @@ __attribute__((naked)) void SVC_Handler(void) {
         "bx lr\n" // Branch to the address in LR (return from exception)
     );
 }
+
+__attribute__((used)) static uint32_t current_task_index = 0; // Index of the currently running task
+
+__attribute__((naked)) void PendSV_Handler(void) {
+    __asm volatile (
+        "mrs r0, psp\n" // Move the current Process Stack Pointer (PSP) to r0
+        "stmdb r0!, {r4-r11}\n" // Store r4-r11 onto the stack (save context)
+        "ldr r1, =current_task_index\n" // Load the address of current_task_index into r1
+        "ldr r2, [r1]\n" // Load the current task index into
+        "ldr r3, =task_stack_pointers\n" // Load the address of task_stack_pointers into r3
+        "str r0, [r3, r2, lsl #2]\n" // Store the current stack pointer for the current task
+        "eor r2, r2, #1\n" // Toggle the task index (0 -> 1 or 1 -> 0)
+        "str r2, [r1]\n" // Update current_task_index with the new task index
+        "ldr r0, [r3, r2, lsl #2]\n" // Load the stack pointer for the next task
+        "ldmia r0!, {r4-r11}\n" // Restore r4-r11 from the stack (restore context)
+        "msr psp, r0\n" // Update the Process Stack Pointer (PSP) with the restored stack pointer
+        "bx lr\n" // Branch to the address in LR (return from exception)
+    );
+}
+
+_Static_assert(NUM_TASKS == 2, "NUM_TASKS must be equal to 2 for this implementation");
 
 _Static_assert(SYSTICK_RELOAD_VALUE <= 0xFFFFFF, "SysTick reload value exceeds 24 bits");
 _Static_assert(SYSTICK_RELOAD_VALUE != 0, "SysTick reload value must be greater than zero");

@@ -130,7 +130,17 @@ registers `blink` (LD2, sends `A`) and `count` (`volatile` local counter, sends 
 by `svc 0` from `m_kernel_start`.** At `break *blink`: `r4-r11` hold their markers, `sp` =
 `psp` = `0x20000268` (top of row 0), `lr` = `m_trap_function`, `control` = `0x2`. LD2
 blinks and `A` prints; `count` never runs yet. Image: **4888 / 96 / 2416** (smaller because
-no `printf` with a `%` is left). Next: step 7 (PendSV, pended by hand from GDB).
+no `printf` with a `%` is left).
+
+**Step 7 done, verified on hardware (2026-12-25): PendSV switches both ways**, pended by
+hand with `monitor mww 0xE000ED04 0x10000000`. Leaving: the PC noted at Ctrl+C was exactly
+the PC saved in `blink`'s frame. Returning: `blink` came back on its own stack with the
+tick value it had read *before* the switch still in `r0`. The stop was right after a
+`push {r7}`, so SP was only 4-aligned: the hardware added a padding word and set stacked
+`xPSR` bit 9 (`0x81000200`), and removed it on the way back. **Not proven yet:** `r4-r6`
+and `r8-r11`, because both tasks hold identical markers - that is step 9. `current_task_index`
+and `task_stack_pointers` are `__attribute__((used))`: they are read only from asm, and at
+`-O2` GCC deletes the array otherwise. Next: the two deferred items, then step 8.
 
 **Two startup items deferred, both due before step 8** (nothing pends PendSV until then):
 move the SysTick enable from `m_kernel_start` into the SVC handler (step 6), and reset MSP
