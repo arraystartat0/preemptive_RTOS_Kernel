@@ -1,8 +1,64 @@
+#include <stddef.h>
 #include "m_kernel.h"
 #include "m_port.h"
 #include "stm32f3xx.h" // dispatcher
 // reload value for SysTick timer
 #define SYSTICK_RELOAD_VALUE ((M_CORE_CLOCK_HZ / M_TICK_RATE_HZ) - 1)
+// stack size constant
+#define STACK_SIZE 512U // Stack size in bytes for each task
+#define NUM_TASKS 2U // Maximum number of tasks supported by the kernel
+#define TASK_STACK_SIZE (STACK_SIZE / sizeof(uint32_t)) // Stack size in words for each task
+
+_Static_assert(STACK_SIZE % 8 == 0, "STACK_SIZE must be a multiple of 8 bytes for proper stack alignment");
+
+static uint32_t task_stacks[NUM_TASKS][TASK_STACK_SIZE] __attribute__((aligned(8))); // Stack memory for each task
+
+static uint32_t *task_stack_pointers[NUM_TASKS]; // Pointer to the top of the stack for the tasks
+
+_Static_assert(STACK_SIZE > 64, "STACK_SIZE must be greater than 64 bytes");
+_Static_assert(NUM_TASKS > 0, "NUM_TASKS must be greater than zero");
+
+static uint32_t task_count = 0; // Number of tasks currently created
+
+static void m_trap_function(void) {
+    // This function is called when a task returns, which should never happen.
+    // Trigger a breakpoint for debugging purposes
+    __BKPT(0);
+    while(1) {
+        // Infinite loop to halt execution
+    }
+}
+
+void m_task_create(void (*task_function)(void)) {
+    if (task_function == NULL || task_count >= NUM_TASKS || m_kernel_is_running()) {
+        // Invalid task function or maximum number of tasks reached or kernel is already running
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+
+    // Initialize the stack for the new task
+    uint32_t *saved_sp = &task_stacks[task_count][TASK_STACK_SIZE - 16]; // Point to the bottom of the stack frame
+    saved_sp[0] = 0x04040404; // r4
+    saved_sp[1] = 0x05050505; // r5
+    saved_sp[2] = 0x06060606; // r6
+    saved_sp[3] = 0x07070707; // r7
+    saved_sp[4] = 0x08080808; // r8
+    saved_sp[5] = 0x09090909; // r9
+    saved_sp[6] = 0x10101010; // r10
+    saved_sp[7] = 0x11111111; // r11
+    saved_sp[8] = 0x00000000; // r0
+    saved_sp[9] = 0x01010101; // r1
+    saved_sp[10] = 0x02020202; // r2
+    saved_sp[11] = 0x03030303; // r3
+    saved_sp[12] = 0x12121212; // r12
+    saved_sp[13] = (uint32_t)m_trap_function; // lr (link register) set to the trap function
+    saved_sp[14] = ((uint32_t) task_function) & ~1U; // pc (program counter) set to the task function
+    saved_sp[15] = 0x01000000; // xPSR (Thumb state bit set)
+    task_stack_pointers[task_count] = saved_sp; // Store the stack pointer for the new task
+    task_count++; // Increment the task count
+}
 
 _Static_assert(SYSTICK_RELOAD_VALUE <= 0xFFFFFF, "SysTick reload value exceeds 24 bits");
 _Static_assert(SYSTICK_RELOAD_VALUE != 0, "SysTick reload value must be greater than zero");
@@ -18,6 +74,8 @@ void m_kernel_start(void) {
     SysTick->VAL = 0;
     // NVIC priority for SysTick interrupt
     NVIC_SetPriority(SysTick_IRQn, (1UL << __NVIC_PRIO_BITS) - 1); // Set to lowest priority
+    // Set PendSV to lowest priority for context switching
+    NVIC_SetPriority(PendSV_IRQn, (1UL << __NVIC_PRIO_BITS) - 1);
     // Enable SysTick timer, its interrupt, and select processor clock (HCLK)
     SysTick->CTRL = SysTick_CTRL_ENABLE_Msk | SysTick_CTRL_TICKINT_Msk | SysTick_CTRL_CLKSOURCE_Msk;
     kernel_running = true; // Mark the kernel as running

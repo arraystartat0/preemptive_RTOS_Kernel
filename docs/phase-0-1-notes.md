@@ -306,6 +306,19 @@ Shape that survived review:
 
 **The one that cost the most time: a stale flash image.**
 
+> **[Corrected 2026-12-25: the stale image was not the cause. `compare-sections` was.]**
+> The same fault came back in Phase 2 with a matching image and the same
+> `BFAR = 0x40480611`. `compare-sections` makes OpenOCD load a small checksum routine
+> into RAM at `0x20000000` and run it on the target, and `stm32f3x.cfg` sets
+> `-work-area-backup 0`, so the overwritten RAM is never restored. `0x40480609` is two
+> Thumb instructions of that routine (`lsls r1, r1, #24` / `eors r0, r1`) sitting where
+> `_impure_ptr` was; the bytes match the copy inside `openocd.exe` exactly. So the
+> decode below was *right* and `_impure_ptr` really was corrupted. The watchpoint never
+> tripped because the debugger did the write, not the CPU, and DWT only sees the CPU.
+> `make flash` "fixed" it because it resets the chip, and startup recopies `.data`.
+> **Rule: `monitor reset halt` after `compare-sections`, before `continue`.** Checking
+> the image before a decode is still right. The original account follows.
+
 A `printf` HardFault was decoded end to end. `HFSR = 0x40000000` (FORCED),
 `CFSR = 0x8200` (BusFault: `PRECISERR` + `BFARVALID`), `BFAR = 0x40480611`, stacked PC
 `0x0800075a` inside `iprintf`, which does `ldr r0, [r1]` from `0x20000010`

@@ -18,3 +18,5 @@ void m_kernel_start(void);
 uint32_t m_kernel_get_tick_count(void);
 // returns true if the kernel is running, false otherwise. This can be used to check if the kernel has been started and is currently active.
 bool m_kernel_is_running(void);
+
+void m_task_create(void (*task_function)(void));

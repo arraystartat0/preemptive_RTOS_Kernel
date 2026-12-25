@@ -88,14 +88,16 @@ automatically. Read the matching section before working on:
 | `startup.s`, vector table, handler names | Vector table facts; Phase 0 - COMPLETE |
 | UART, GPIO registers, CMSIS naming, `printf`, linker script | Phase 0 traps |
 | Clock tree, SysTick setup | Phase 1 step 1 |
-| `delay_ticks`, the fictional fault decode, `static` in headers | Phase 1 step 2, and its traps |
+| `delay_ticks`, the `compare-sections` RAM fault, `static` in headers | Phase 1 step 2, and its traps |
 | **PLL** (the task between Phase 2 and Phase 3) | PLL |
 | `MS_TO_TICKS` rounding and overflow, macro and assert bugs | ms <-> ticks; macro arithmetic |
 | GPIO driver design | Phase 1 step 3 |
 
 What those phases settled that still applies:
 
-- **`compare-sections` clean before decoding any fault.** A decode against a mismatched
+- **`compare-sections` clean before believing any fault decode** - but capture the fault
+  state first and `monitor reset halt` after, because it overwrites RAM (see
+  "Verification techniques"). A decode against a mismatched
   image is fabricated evidence, and it looks convincing.
 - **A green `make` proves nothing about code with no callers.** `nm` the ELF for the
   symbol and watch the text size move.
@@ -115,7 +117,14 @@ What those phases settled that still applies:
 order. **Step 0 done, verified on hardware (2026-12-24)**: the kernel owns SysTick
 through `m_kernel.h` / `m_port.c`, `systick.c`/`.h` are deleted, serial output is
 unchanged, and `delay_ticks` before `m_kernel_start` traps at its `__BKPT`. Image:
-**6236 text / 96 data / 1376 bss**. Next: step 1 (PendSV priority).
+6236 text / 96 data / 1376 bss.
+
+**Steps 1-4 done, verified on hardware (2026-12-25).** Priority bytes read PendSV `0xf0`,
+SysTick `0xf0`, SVC `0x00`. `m_task_create(fn)` in `m_port.c` forges a frame per task, and
+both frames dumped correct word for word: markers in order, `LR` = `m_trap_function` (odd),
+`PC` = the task (even), `xPSR` = `0x01000000`, saved pointers 512 B apart. `main.c`
+registers `blink` (LD2, sends `A`) and `count` (`volatile` local counter, sends `B`);
+neither runs yet. Image: **6624 / 96 / 2416**. Next: step 5 (SVC launch).
 
 **Clean build fixed (2026-12-24).** `-Wmissing-prototypes` was rejecting `_write` and
 `SysTick_Handler`; both now have prototypes in their own `.c`. Clean build verified at
@@ -124,8 +133,10 @@ changing Makefile flags, run `make clean`: objects don't depend on the Makefile,
 incremental build keeps linking the old ones.
 
 Header layout decided (2026-12-24): `m_kernel.h` public, `m_port.h` internal,
-`m_kernel_config.h` user-written. Still undecided: how `main.c` hands its two task
-functions to the kernel, and whether to offer an app tick hook.
+`m_kernel_config.h` user-written. Tasks are handed over
+with one `m_task_create` call each, then `m_kernel_start(void)`; the kernel uses the row
+number as the task ID and doesn't expose it. Still undecided: whether to offer an app tick
+hook.
 
 ### Open, not blocking
 
@@ -168,6 +179,15 @@ section of the Phase 0-1 notes says why not before).
   function and untestable in-project; at 100 Hz and 300 Hz it is not. **Test truncation
   cases *and* exact-multiple cases** - they catch opposite bugs (`+0` vs `+D`). Reuse
   for TCB size and stack alignment in Phases 3 and 7.
+- **`compare-sections` overwrites RAM: always `monitor reset halt` after it, before
+  `continue`.** OpenOCD runs its checksum routine from `0x20000000` and does not restore
+  what was there (`-work-area-backup 0`), so `.data` is garbage until startup recopies it.
+  Skip the reset and `printf` HardFaults with `BFAR = 0x40480611` - that value means this,
+  not your code. To decode a real fault, read the registers, frame and RAM **first**, then
+  run `compare-sections` to decide whether to believe them.
+- **`compare-sections` without `target extended-remote` compares the ELF with itself.** It
+  still prints "matched" for everything except `.data`, which says `MIS-MATCHED!`. That
+  exact pattern means the board isn't connected, and the "matched" lines prove nothing.
 - **`compare-sections` in GDB** verifies flash matches the ELF. Run it before trusting
   any register readback - "source file is more recent than executable" is a real
   warning.
@@ -217,9 +237,9 @@ section of the Phase 0-1 notes says why not before).
   then `continue`; it stops on the write and prints old/new values. Check the word
   **"Hardware"** in GDB's confirmation: this chip has 4 DWT comparators, so it runs at
   full speed. A plain "Watchpoint" means GDB fell back to software single-stepping.
-  A watchpoint that *never trips* while the symptom still occurs is real evidence -
-  it is what killed the `_impure_ptr` corruption theory (Phase 1 step 2 traps, in the
-  Phase 0-1 notes).
+  A watchpoint that *never trips* while the symptom still occurs means the **CPU** didn't
+  do the write. It does not mean the memory is fine: DWT can't see writes made by the
+  debugger, which is how `compare-sections` corrupted `_impure_ptr` unnoticed in Phase 1.
 - **`BFAR` / `MMFAR` are only meaningful when `BFARVALID` / `MMARVALID` is set** in
   CFSR. Read otherwise, they hold stale garbage (`0xe000edf8` was observed on a run
   with `CFSR == 0`). Check the valid bit before believing the address.
@@ -449,7 +469,7 @@ with bit 0 clear - note the stacked `PC` is the opposite rule, see the design re
 *low* address: `R0` first, `xPSR` last) -> `INVPC` (EXC_RETURN clobbered, usually
 by a non-naked handler or by using `LR` as scratch) -> silent corruption (saved
 `R4-R11` on the MSP instead of the PSP - the *worst* one, because it works until it
-doesn't). `compare-sections` clean before decoding any of them.
+doesn't). Capture the fault state, then `compare-sections` before believing it.
 
 **Reading order:** Yiu ch. 8 (exceptions) and ch. 10 (the switch, "OS support
 features") first; Samek lessons 22-23 (two-thread hand switch, then PendSV); the
@@ -646,7 +666,8 @@ firmware:
 4. In B, set B's patterns; swap which breakpoint is enabled; continue; in A, check.
    Then check B the same way. Both directions.
 
-**Build order - each step verifies before the next starts; `compare-sections` first**
+**Build order - each step verifies before the next starts; `compare-sections`, then
+`monitor reset halt`, first**
 
 0. **Module layout.** Own module (port layer, `m` prefix), not `main.c`. Avoid
    standard-header names (newlib ships `sched.h`). Add to `SRCS`; `nm` for the symbols.
