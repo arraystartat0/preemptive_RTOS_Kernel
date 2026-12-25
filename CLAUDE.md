@@ -112,6 +112,9 @@ What those phases settled that still applies:
 
 ### In progress
 
+**Phase 2 is COMPLETE, verified on hardware (2026-12-25).** Next: the PLL task (do the
+`uart.c` baud rounding and asserts first, see "Open, not blocking"), then Phase 3.
+
 **Phase 2 - the context switch.** See "Phase 2, the plan" below for the brief, and
 "Phase 2 design review" right after it for the decisions made and the 10-step build
 order. **Step 0 done, verified on hardware (2026-12-24)**: the kernel owns SysTick
@@ -140,9 +143,19 @@ tick value it had read *before* the switch still in `r0`. The stop was right aft
 `xPSR` bit 9 (`0x81000200`), and removed it on the way back. **Not proven yet:** `r4-r6`
 and `r8-r11`, because both tasks hold identical markers - that is step 9. `current_task_index`
 and `task_stack_pointers` are `__attribute__((used))`: they are read only from asm, and at
-`-O2` GCC deletes the array otherwise. Next: the two deferred items, then step 8.
+`-O2` GCC deletes the array otherwise.
 
-**Two startup items written, not yet run on the board (2026-12-25):** SysTick is enabled in
+**Step 8 done, verified on hardware (2026-12-25): SysTick drives the switch.**
+`SysTick_Handler` counts down `SWITCH_PERIOD_TICKS` (500) and pends PendSV at 0. Serial
+showed 19-20 `B`s per two `A`s, steady over 20 `A`s (~40 s). Image: **4996 / 100 / 2416**.
+
+**Step 9 done, verified on hardware (2026-12-25): tasks resume exactly.** From GDB, `count`
+was given `0xB4B4B4B4`-style values in `r4-r6` and `r8-r11` while `blink` kept its original
+markers; the task code was checked to use none of those registers. Both tasks still held
+their own values at the first check and again after free-running, and `CFSR`/`HFSR` read 0.
+The `count` local read 10 on its own stack at the first check.
+
+**Two startup items, in the image that ran step 8 (2026-12-25):** SysTick is enabled in
 `SVC_Handler` (step 6), and MSP is reset from the vector table right before the `svc`.
 Expect `msp` = `0x20003fe0` at `break *blink`, not `0x20004000`: the `svc` pushes its own
 32-byte frame on MSP and nothing ever pops it, since the return is to PSP. It was
@@ -288,7 +301,7 @@ section of the Phase 0-1 notes says why not before).
 
 ---
 
-## Project layout (actual, as of Phase 2 step 0)
+## Project layout (actual, as of Phase 2 complete)
 
 ```
 preemptive_rtos_kernel/
@@ -302,12 +315,12 @@ preemptive_rtos_kernel/
 │   ├── gpio.c      (gpio_init_output, gpio_write_pin via BSRR/BRR; static port->AHBENR
 │   │                lookup; __BKPT on bad port or pin)
 │   ├── gpio.h      (GPIO_state enum, the two decls; pin is an index, not a mask)
-│   ├── main.c      (.data/.bss acceptance checks, blinky through the driver, printf loop)
-│   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_kernel_start,
+│   ├── main.c      (.data/.bss acceptance checks, the blink and count tasks, kernel start)
+│   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_task_create, m_kernel_start,
 │   │                m_kernel_get_tick_count, m_kernel_is_running)
 │   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ)
-│   ├── m_port.c    (reload value + its 3 asserts, start, SysTick_Handler; tick_count and
-│   │                kernel_running are static here)
+│   ├── m_port.c    (stacks, m_task_create, start, SVC/PendSV/SysTick handlers; all state is
+│   │                static here)
 │   ├── m_port.h    (internal: handler prototypes)
 │   ├── startup.s
 │   ├── uart.c      (uart2_init, uart2_putc, _write)
@@ -731,8 +744,8 @@ saved to MSP instead of PSP).
 |---|---|---|---|
 | **0** | Toolchain, own startup/linker/Makefile, blinky on PA5, GDB, `printf` | weekend | ✅ **done** |
 | **1** | SysTick at 1 kHz + tick counter, GPIO driver, `delay_ticks()` spinning on ticks | weekend | ✅ **done** (2026-09-10) |
-| **2** | **The context switch.** Two hardcoded tasks alternating on SysTick. No scheduler, no priorities. Prove a task can be left mid-execution and resumed exactly | the hard part | ← **here** |
-| **3** | Task Control Blocks, stack initialization, a real round-robin scheduler, `os_start()` | 1 wk |
+| **2** | **The context switch.** Two hardcoded tasks alternating on SysTick. No scheduler, no priorities. Prove a task can be left mid-execution and resumed exactly | the hard part | ✅ **done** (2026-12-25) |
+| **3** | Task Control Blocks, stack initialization, a real round-robin scheduler, `os_start()` | 1 wk | ← **next, after the PLL** |
 | **4** | Task states (READY/RUNNING/BLOCKED/SUSPENDED), `os_delay()` that yields instead of spinning, fixed-priority preemption, `os_yield()` | 1–2 wk |
 | **5** | Critical sections (nestable), counting semaphore, mutex with **priority inheritance** — implement the inversion bug first, observe it on a scope, then fix it | 1–2 wk |
 | **6** | Fixed-size message queues, blocking send/receive with timeouts, ISR-safe variants using a deferred-yield flag | 1 wk |

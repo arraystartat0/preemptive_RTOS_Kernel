@@ -4,6 +4,7 @@
 #include "stm32f3xx.h" // dispatcher
 // reload value for SysTick timer
 #define SYSTICK_RELOAD_VALUE ((M_CORE_CLOCK_HZ / M_TICK_RATE_HZ) - 1)
+#define SWITCH_PERIOD_TICKS 500U
 // stack size constant
 #define STACK_SIZE 512U // Stack size in bytes for each task
 #define NUM_TASKS 2U // Maximum number of tasks supported by the kernel
@@ -100,6 +101,7 @@ _Static_assert(SYSTICK_RELOAD_VALUE != 0, "SysTick reload value must be greater 
 _Static_assert(M_CORE_CLOCK_HZ % M_TICK_RATE_HZ == 0, "M_CORE_CLOCK_HZ must be divisible by M_TICK_RATE_HZ for proper SysTick operation");
 
 static volatile uint32_t tick_count = 0;
+static uint32_t switch_count_down = SWITCH_PERIOD_TICKS; // Counter to track the number of ticks for task switching
 static bool kernel_running = false;
 
 void m_kernel_start(void) {
@@ -130,6 +132,11 @@ void m_kernel_start(void) {
 
 void SysTick_Handler(void) {
     tick_count++; // Increment the global tick count on each SysTick interrupt
+    switch_count_down--; // Decrement the task switch counter
+    if (switch_count_down == 0) {
+        switch_count_down = SWITCH_PERIOD_TICKS; // Reset the counter for the next switch
+        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
+    }
 }
 
 uint32_t m_kernel_get_tick_count(void) {
