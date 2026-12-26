@@ -1,0 +1,22 @@
+#pragma once
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "m_kernel_config.h"
+
+#define M_MS_PER_SECOND 1000U // Number of milliseconds in one second
+
+/* Convert milliseconds to ticks
+ * Largest value of ms that can be converted to ticks without overflow is 4294966 at 1000Hz, ~71m.
+ */
+#define M_MS_TO_TICKS(ms) ((((ms) * M_TICK_RATE_HZ) + (M_MS_PER_SECOND - 1)) / M_MS_PER_SECOND) // Convert milliseconds to ticks
+#define M_TICKS_TO_MS(ticks) (((ticks) * M_MS_PER_SECOND) / M_TICK_RATE_HZ) // Convert ticks to milliseconds
+
+// turns the kernel on and starts the timer.
+void m_kernel_start(void);
+// ticks since startup 
+uint32_t m_kernel_get_tick_count(void);
+// returns true if the kernel is running, false otherwise. This can be used to check if the kernel has been started and is currently active.
+bool m_kernel_is_running(void);
+
+void m_task_create(void (*task_function)(void));

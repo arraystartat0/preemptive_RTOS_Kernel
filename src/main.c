@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include "uart.h"
-#include "systick.h"
+#include "m_kernel.h"
 #include "delay.h"
 #include "gpio.h"
 
@@ -47,6 +47,25 @@ static bool is_bss_properly_zeroed(void) {
     return true; // Success: The entire .bss section is clean and zeroed
 }
 
+static void blink(void) {
+    for (;;){
+        gpio_write_pin(GPIOA, 5, GPIO_HIGH); // Set PA5 high
+        delay_ticks(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
+        gpio_write_pin(GPIOA, 5, GPIO_LOW); // Set PA5 low
+        delay_ticks(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
+        uart2_putc('A'); // Send 'A' over UART
+    }
+}
+
+static void count(void) {
+    volatile int counter = 0;
+    for(;;) {
+        counter++; // Increment the counter
+        uart2_putc('B'); // Send 'B' over UART2
+        delay_ticks(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
+    }
+}
+
 int main(void){
     // Verify that the startup code correctly cleared RAM for .bss
     if (!is_bss_properly_zeroed()) {
@@ -61,20 +80,11 @@ int main(void){
     gpio_init_output(GPIOA, 5); // Initialize PA5 as output
     
     uart2_init();
-    systick_init();
     // todo: understand what this does: and why we couldn't just use printf earlier.
-    setvbuf(stdout, NULL, _IONBF, 0);
-    int counter = 0;
-    printf("booted RTOS Kernel\r\n");    
-    // Safely proceed with hardware init and application code
-    while (1) {
-        // Main loop
-        counter += 1;
-        printf("%d\r\n", counter);
-        gpio_write_pin(GPIOA, 5, GPIO_HIGH); // Set PA5 high
-        // Add a simple delay to make the LED toggle visible
-        delay_ticks(MS_TO_TICKS(250)); // Delay for 250 milliseconds
-        gpio_write_pin(GPIOA, 5, GPIO_LOW); // Set PA5 low
-        delay_ticks(MS_TO_TICKS(250)); // Delay for 250 milliseconds
-    }
+    setvbuf(stdout, NULL, _IONBF, 0);   
+    m_task_create(blink);
+    m_task_create(count);
+    printf("Merry Christmas!\r\n"); 
+    printf("Booting RTOS Kernel\r\n");    
+    m_kernel_start();
 }

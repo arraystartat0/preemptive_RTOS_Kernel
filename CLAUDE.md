@@ -88,14 +88,16 @@ automatically. Read the matching section before working on:
 | `startup.s`, vector table, handler names | Vector table facts; Phase 0 - COMPLETE |
 | UART, GPIO registers, CMSIS naming, `printf`, linker script | Phase 0 traps |
 | Clock tree, SysTick setup | Phase 1 step 1 |
-| `delay_ticks`, the fictional fault decode, `static` in headers | Phase 1 step 2, and its traps |
+| `delay_ticks`, the `compare-sections` RAM fault, `static` in headers | Phase 1 step 2, and its traps |
 | **PLL** (the task between Phase 2 and Phase 3) | PLL |
 | `MS_TO_TICKS` rounding and overflow, macro and assert bugs | ms <-> ticks; macro arithmetic |
 | GPIO driver design | Phase 1 step 3 |
 
 What those phases settled that still applies:
 
-- **`compare-sections` clean before decoding any fault.** A decode against a mismatched
+- **`compare-sections` clean before believing any fault decode** - but capture the fault
+  state first and `monitor reset halt` after, because it overwrites RAM (see
+  "Verification techniques"). A decode against a mismatched
   image is fabricated evidence, and it looks convincing.
 - **A green `make` proves nothing about code with no callers.** `nm` the ELF for the
   symbol and watch the text size move.
@@ -110,9 +112,54 @@ What those phases settled that still applies:
 
 ### In progress
 
+**Phase 2 is COMPLETE, verified on hardware (2026-12-25).** Next: the PLL task (do the
+`uart.c` baud rounding and asserts first, see "Open, not blocking"), then Phase 3.
+
 **Phase 2 - the context switch.** See "Phase 2, the plan" below for the brief, and
 "Phase 2 design review" right after it for the decisions made and the 10-step build
-order. Design Q&A done (2026-12-24); no code written yet. Next: step 0 (module layout).
+order. **Step 0 done, verified on hardware (2026-12-24)**: the kernel owns SysTick
+through `m_kernel.h` / `m_port.c`, `systick.c`/`.h` are deleted, serial output is
+unchanged, and `delay_ticks` before `m_kernel_start` traps at its `__BKPT`. Image:
+6236 text / 96 data / 1376 bss.
+
+**Steps 1-4 done, verified on hardware (2026-12-25).** Priority bytes read PendSV `0xf0`,
+SysTick `0xf0`, SVC `0x00`. `m_task_create(fn)` in `m_port.c` forges a frame per task, and
+both frames dumped correct word for word: markers in order, `LR` = `m_trap_function` (odd),
+`PC` = the task (even), `xPSR` = `0x01000000`, saved pointers 512 B apart. `main.c`
+registers `blink` (LD2, sends `A`) and `count` (`volatile` local counter, sends `B`);
+6624 / 96 / 2416.
+
+**Step 5 done, verified on hardware (2026-12-25): `blink` runs as a real task, launched
+by `svc 0` from `m_kernel_start`.** At `break *blink`: `r4-r11` hold their markers, `sp` =
+`psp` = `0x20000268` (top of row 0), `lr` = `m_trap_function`, `control` = `0x2`. LD2
+blinks and `A` prints; `count` never runs yet. Image: **4888 / 96 / 2416** (smaller because
+no `printf` with a `%` is left).
+
+**Step 7 done, verified on hardware (2026-12-25): PendSV switches both ways**, pended by
+hand with `monitor mww 0xE000ED04 0x10000000`. Leaving: the PC noted at Ctrl+C was exactly
+the PC saved in `blink`'s frame. Returning: `blink` came back on its own stack with the
+tick value it had read *before* the switch still in `r0`. The stop was right after a
+`push {r7}`, so SP was only 4-aligned: the hardware added a padding word and set stacked
+`xPSR` bit 9 (`0x81000200`), and removed it on the way back. **Not proven yet:** `r4-r6`
+and `r8-r11`, because both tasks hold identical markers - that is step 9. `current_task_index`
+and `task_stack_pointers` are `__attribute__((used))`: they are read only from asm, and at
+`-O2` GCC deletes the array otherwise.
+
+**Step 8 done, verified on hardware (2026-12-25): SysTick drives the switch.**
+`SysTick_Handler` counts down `SWITCH_PERIOD_TICKS` (500) and pends PendSV at 0. Serial
+showed 19-20 `B`s per two `A`s, steady over 20 `A`s (~40 s). Image: **4996 / 100 / 2416**.
+
+**Step 9 done, verified on hardware (2026-12-25): tasks resume exactly.** From GDB, `count`
+was given `0xB4B4B4B4`-style values in `r4-r6` and `r8-r11` while `blink` kept its original
+markers; the task code was checked to use none of those registers. Both tasks still held
+their own values at the first check and again after free-running, and `CFSR`/`HFSR` read 0.
+The `count` local read 10 on its own stack at the first check.
+
+**Two startup items, in the image that ran step 8 (2026-12-25):** SysTick is enabled in
+`SVC_Handler` (step 6), and MSP is reset from the vector table right before the `svc`.
+Expect `msp` = `0x20003fe0` at `break *blink`, not `0x20004000`: the `svc` pushes its own
+32-byte frame on MSP and nothing ever pops it, since the return is to PSP. It was
+`0x20003fd0`, so the reset reclaims 16 bytes here; more if `main` ever uses more stack.
 
 **Clean build fixed (2026-12-24).** `-Wmissing-prototypes` was rejecting `_write` and
 `SysTick_Handler`; both now have prototypes in their own `.c`. Clean build verified at
@@ -121,8 +168,10 @@ changing Makefile flags, run `make clean`: objects don't depend on the Makefile,
 incremental build keeps linking the old ones.
 
 Header layout decided (2026-12-24): `m_kernel.h` public, `m_port.h` internal,
-`m_kernel_config.h` user-written. Still undecided: how `main.c` hands its two task
-functions to the kernel, and whether to offer an app tick hook.
+`m_kernel_config.h` user-written. Tasks are handed over
+with one `m_task_create` call each, then `m_kernel_start(void)`; the kernel uses the row
+number as the task ID and doesn't expose it. Still undecided: whether to offer an app tick
+hook.
 
 ### Open, not blocking
 
@@ -165,6 +214,15 @@ section of the Phase 0-1 notes says why not before).
   function and untestable in-project; at 100 Hz and 300 Hz it is not. **Test truncation
   cases *and* exact-multiple cases** - they catch opposite bugs (`+0` vs `+D`). Reuse
   for TCB size and stack alignment in Phases 3 and 7.
+- **`compare-sections` overwrites RAM: always `monitor reset halt` after it, before
+  `continue`.** OpenOCD runs its checksum routine from `0x20000000` and does not restore
+  what was there (`-work-area-backup 0`), so `.data` is garbage until startup recopies it.
+  Skip the reset and `printf` HardFaults with `BFAR = 0x40480611` - that value means this,
+  not your code. To decode a real fault, read the registers, frame and RAM **first**, then
+  run `compare-sections` to decide whether to believe them.
+- **`compare-sections` without `target extended-remote` compares the ELF with itself.** It
+  still prints "matched" for everything except `.data`, which says `MIS-MATCHED!`. That
+  exact pattern means the board isn't connected, and the "matched" lines prove nothing.
 - **`compare-sections` in GDB** verifies flash matches the ELF. Run it before trusting
   any register readback - "source file is more recent than executable" is a real
   warning.
@@ -207,16 +265,16 @@ section of the Phase 0-1 notes says why not before).
   60 s and HSI is +/-1%. The 60620/60 s reading is *consistent with* 1 kHz and proves
   nothing finer. A real number needs a better reference - an argument for HSE.
 - In gdb, a `static` file-scope variable needs the file qualifier:
-  `print 'systick.c'::tick_count`. `tick_count` is at `0x20000064`.
+  `print 'm_port.c'::tick_count`. `tick_count` is at `0x20000064`.
 - **`(gdb)` and `>` in notes are prompts, not part of the command.** For a one-shot
   from PowerShell: `arm-none-eabi-gdb -batch -ex "x/a 0x0800003c" build/firmware.elf`.
 - **A watchpoint halts the target by itself** - no Ctrl+C. `watch *(uint32_t *)ADDR`,
   then `continue`; it stops on the write and prints old/new values. Check the word
   **"Hardware"** in GDB's confirmation: this chip has 4 DWT comparators, so it runs at
   full speed. A plain "Watchpoint" means GDB fell back to software single-stepping.
-  A watchpoint that *never trips* while the symptom still occurs is real evidence -
-  it is what killed the `_impure_ptr` corruption theory (Phase 1 step 2 traps, in the
-  Phase 0-1 notes).
+  A watchpoint that *never trips* while the symptom still occurs means the **CPU** didn't
+  do the write. It does not mean the memory is fine: DWT can't see writes made by the
+  debugger, which is how `compare-sections` corrupted `_impure_ptr` unnoticed in Phase 1.
 - **`BFAR` / `MMFAR` are only meaningful when `BFARVALID` / `MMARVALID` is set** in
   CFSR. Read otherwise, they hold stale garbage (`0xe000edf8` was observed on a run
   with `CFSR == 0`). Check the valid bit before believing the address.
@@ -243,7 +301,7 @@ section of the Phase 0-1 notes says why not before).
 
 ---
 
-## Project layout (actual, as of Phase 1 complete)
+## Project layout (actual, as of Phase 2 complete)
 
 ```
 preemptive_rtos_kernel/
@@ -252,16 +310,19 @@ preemptive_rtos_kernel/
 │   └── Device/ST/STM32F3xx/Include/ (stm32f302x8.h, stm32f3xx.h)
 ├── src/
 │   ├── clock.h     (SYSCLK/HPRE/PPRE1 inputs; HCLK_HZ + PCLK1_HZ derived; asserts)
-│   ├── delay.c     (delay_ticks - spin on the tick counter, __BKPT if SysTick is off)
+│   ├── delay.c     (delay_ticks - spins on the kernel tick; __BKPT before start or in an ISR)
 │   ├── delay.h     (delay_ticks decl only)
 │   ├── gpio.c      (gpio_init_output, gpio_write_pin via BSRR/BRR; static port->AHBENR
 │   │                lookup; __BKPT on bad port or pin)
 │   ├── gpio.h      (GPIO_state enum, the two decls; pin is an index, not a mask)
-│   ├── main.c      (.data/.bss acceptance checks, blinky through the driver, printf loop)
+│   ├── main.c      (.data/.bss acceptance checks, the blink and count tasks, kernel start)
+│   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_task_create, m_kernel_start,
+│   │                m_kernel_get_tick_count, m_kernel_is_running)
+│   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ)
+│   ├── m_port.c    (stacks, m_task_create, start, SVC/PendSV/SysTick handlers; all state is
+│   │                static here)
+│   ├── m_port.h    (internal: handler prototypes)
 │   ├── startup.s
-│   ├── systick.c   (reload value + its 3 asserts, init, handler, systick_get_tick_count,
-│   │                is_systick_initialized; tick_count is static here)
-│   ├── systick.h   (TICK_RATE_HZ, MS_PER_SECOND, MS_TO_TICKS, TICKS_TO_MS, decls)
 │   ├── uart.c      (uart2_init, uart2_putc, _write)
 │   └── uart.h
 ├── docs/
@@ -282,12 +343,14 @@ Phase 3 adds `src/kernel/`.
 **The .h/.c split rule being applied here:** C has no access control. `#include` is
 literal text substitution, and a macro defined in a `.c` has no linkage and never
 reaches the object file. So "private" is enforced *only* by which file you type it in.
-Test: does anything outside this module need it? `TICK_RATE_HZ` and the conversions
-are public contract -> header. `SYSTICK_RELOAD_VALUE` is the arithmetic that happens to
-satisfy that contract, and only `systick.c` programs `LOAD` -> `.c`. **An assert lives
-with the thing it guards**, which is why the clock-tree exactness asserts sit in
-`clock.h` and the reload asserts sit in `systick.c`. Once the reload moved out,
-`systick.h` needed nothing from `clock.h` and the include went with it.
+Test: does anything outside this module need it? The ms/tick conversions are public
+contract -> `m_kernel.h`. `SYSTICK_RELOAD_VALUE` is the arithmetic that happens to satisfy
+that contract, and only `m_port.c` programs `LOAD` -> `.c`. **An assert lives with the
+thing it guards**, which is why the clock-tree exactness asserts sit in `clock.h` and the
+reload asserts sit in `m_port.c`.
+
+Include direction: `clock.h` (board facts) -> `m_kernel_config.h` -> kernel. `clock.h`
+never includes a kernel file, because `uart.c` needs it with or without the kernel.
 
 ### openocd.cfg
 
@@ -441,7 +504,7 @@ with bit 0 clear - note the stacked `PC` is the opposite rule, see the design re
 *low* address: `R0` first, `xPSR` last) -> `INVPC` (EXC_RETURN clobbered, usually
 by a non-naked handler or by using `LR` as scratch) -> silent corruption (saved
 `R4-R11` on the MSP instead of the PSP - the *worst* one, because it works until it
-doesn't). `compare-sections` clean before decoding any of them.
+doesn't). Capture the fault state, then `compare-sections` before believing it.
 
 **Reading order:** Yiu ch. 8 (exceptions) and ch. 10 (the switch, "OS support
 features") first; Samek lessons 22-23 (two-thread hand switch, then PendSV); the
@@ -591,7 +654,8 @@ explicitly after Phase 2.
       Phase 4 when `m_task_delay` replaces it. Traps before start and in ISRs now.
   - Still open: offer an app tick hook (FreeRTOS `vApplicationTickHook`) now or later.
 
-**Earlier-phase changes forced by the decisions above** (to make in step 0)
+**Earlier-phase changes forced by the decisions above** (all made in step 0; `-I` was not
+needed while everything is in `src/`)
 
 - `systick.c` / `systick.h`: handler, `tick_count`, init and priority setup move into
   the kernel; files deleted once empty.
@@ -637,7 +701,8 @@ firmware:
 4. In B, set B's patterns; swap which breakpoint is enabled; continue; in A, check.
    Then check B the same way. Both directions.
 
-**Build order - each step verifies before the next starts; `compare-sections` first**
+**Build order - each step verifies before the next starts; `compare-sections`, then
+`monitor reset halt`, first**
 
 0. **Module layout.** Own module (port layer, `m` prefix), not `main.c`. Avoid
    standard-header names (newlib ships `sched.h`). Add to `SRCS`; `nm` for the symbols.
@@ -679,8 +744,8 @@ saved to MSP instead of PSP).
 |---|---|---|---|
 | **0** | Toolchain, own startup/linker/Makefile, blinky on PA5, GDB, `printf` | weekend | ✅ **done** |
 | **1** | SysTick at 1 kHz + tick counter, GPIO driver, `delay_ticks()` spinning on ticks | weekend | ✅ **done** (2026-09-10) |
-| **2** | **The context switch.** Two hardcoded tasks alternating on SysTick. No scheduler, no priorities. Prove a task can be left mid-execution and resumed exactly | the hard part | ← **here** |
-| **3** | Task Control Blocks, stack initialization, a real round-robin scheduler, `os_start()` | 1 wk |
+| **2** | **The context switch.** Two hardcoded tasks alternating on SysTick. No scheduler, no priorities. Prove a task can be left mid-execution and resumed exactly | the hard part | ✅ **done** (2026-12-25) |
+| **3** | Task Control Blocks, stack initialization, a real round-robin scheduler, `os_start()` | 1 wk | ← **next, after the PLL** |
 | **4** | Task states (READY/RUNNING/BLOCKED/SUSPENDED), `os_delay()` that yields instead of spinning, fixed-priority preemption, `os_yield()` | 1–2 wk |
 | **5** | Critical sections (nestable), counting semaphore, mutex with **priority inheritance** — implement the inversion bug first, observe it on a scope, then fix it | 1–2 wk |
 | **6** | Fixed-size message queues, blocking send/receive with timeouts, ISR-safe variants using a deferred-yield flag | 1 wk |
