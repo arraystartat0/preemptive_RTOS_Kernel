@@ -5,7 +5,9 @@ hit along the way. Moved unchanged out of [CLAUDE.md](../CLAUDE.md) on 2026-12-2
 
 This is a record, so parts of it describe code that Phase 2 replaces (`systick.c` goes
 away, for one). Where it disagrees with CLAUDE.md, CLAUDE.md is current. "Phase 2 design
-review", "SysTick facts" and "Debug-session facts" are sections there.
+review" and "Debug-session facts" are sections in the [Phase 2 notes](phase-2-notes.md).
+"SysTick facts", "openocd.cfg" and "Makefile" were moved to the end of this file on
+2026-12-26.
 
 ---
 
@@ -565,3 +567,88 @@ Do not derive the SysTick reload value from `SystemCoreClock` — see the note i
 "Phase 1 step 3" above about why that link-errors, and why the fix is not ST's file.
 
 **Phase 1 complete (2026-09-10). → Phase 2.**
+
+---
+
+## Reference sections moved later
+
+### SysTick facts (ARM's peripheral, not ST's)
+
+- SysTick lives in the **System Control Space at `0xE000E010`** - it is ARM's, defined
+  by the ARMv7-M ARM and documented in **PM0214**, not RM0365 (which only mentions
+  that the external reference clock is HCLK/8). Definitions come from `core_cm4.h`,
+  **not** the device header. There is no RCC enable bit for it.
+- It runs *nothing*. Peripherals are clocked by the RCC tree; SysTick is a consumer of
+  HCLK sitting alongside the CPU.
+- Registers: `CTRL` (bit 0 ENABLE, 1 TICKINT, 2 CLKSOURCE, 16 COUNTFLAG), `LOAD`,
+  `VAL`, `CALIB`.
+- **Period is `LOAD + 1` cycles** - the counter includes 0. Hence `HCLK/rate - 1`.
+- **`CLKSOURCE` and the reload value are one decision in two places.** Cleared means
+  HCLK/8, and the reload would be 8x wrong with no error anywhere.
+- Writing `VAL` clears the counter to 0 *and* clears COUNTFLAG - it does not load what
+  you wrote. Writing `LOAD` while running takes effect at the next wrap. Order must be
+  `LOAD` -> `VAL` -> `CTRL`.
+- **COUNTFLAG is read-clear, and a GDB read clears it.** Do not poll it if you use the
+  interrupt. Seeing `0x10007` then `0x7` on two reads is the flag doing its job.
+- `SysTick_IRQn` is **-1**, so `NVIC_SetPriority` dispatches to `SCB->SHP`, not
+  `NVIC->IP`. The byte is at `0xE000ED23`; with `__NVIC_PRIO_BITS` = 4 the value is
+  shifted into the high nibble, so priority 15 reads as **`0xf0`**.
+- Lowest priority is deliberate - a tick handler must never delay a device interrupt.
+  Same reasoning puts PendSV at the bottom in Phase 2.
+
+### openocd.cfg
+
+```tcl
+source [find interface/stlink.cfg]
+transport select swd
+source [find target/stm32f3x.cfg]
+adapter speed 1000
+```
+
+The ST-LINK only offers fixed divisors, so 1000 gets clamped and every connection
+prints `Unable to match requested speed 1000 kHz, using 950 kHz` twice. Purely
+cosmetic — it clocks at 950 either way. Setting it to 950 silences the noise.
+
+**This file is only loaded automatically when OpenOCD is invoked with neither `-f`
+nor `-c`.** The Makefile's `flash` recipe passes `-c`, so it must also pass
+`-f openocd.cfg` explicitly.
+
+### Makefile
+
+The real file is at `Makefile` in the repo root — no copy is kept here, so it can't go
+stale. **Written by Claude at my explicit request**, unlike every other file in this
+project; the standing no-code rule below still applies to everything else.
+
+Five things it does beyond the original hand-sketched draft, each for a reason:
+
+1. **`ARCH` as a shared variable** spliced into *both* `CFLAGS` and `LDFLAGS`. The
+   draft had the arch flags on compile only. That works under `-nostdlib` because no
+   libraries get linked — but the moment `printf` pulls in a multilib, the driver uses
+   `-mcpu`/`-mthumb`/`-mfloat-abi` to choose which build of libc to link. Without them
+   on the link line you get float-ABI errors that read like nonsense.
+2. **`-MMD -MP` plus `-include $(DEPS)`.** The draft had no header dependency tracking
+   at all — editing a header rebuilt nothing and you'd link a stale object. GCC writes
+   a `.d` per object listing every header it consumed; make reads them back as extra
+   rules. `-MP` adds phony targets so deleting a header doesn't break the build. (`.s`
+   files produce no `.d` — lowercase `.s` skips the preprocessor — and the leading `-`
+   on `-include` handles the absence silently.)
+3. **`| $(BUILD)` order-only prerequisite.** Two problems in one: cmd's `mkdir` errors
+   if the directory exists, and writing objects into `build/` bumps its mtime so
+   everything would rebuild forever. Order-only means "ensure it exists, ignore its
+   timestamp," so `mkdir` runs exactly once.
+4. **Leading `-` on the `clean` recipe** so a second `make clean` doesn't abort. See
+   the Bash-tool note under "Environment" for what this also hides.
+5. **`-f openocd.cfg` in the `flash` recipe** — mandatory, see "openocd.cfg" above.
+
+`-O0 -g3` is deliberate: at higher optimization levels GDB lies about variables, and
+this project lives in GDB. Note for Phase 8 — a context-switch latency measured at
+`-O0` is not a number worth publishing; measure at `-O2` and say which. `-Werror` from
+day one is deliberate too: an ignored warning in a context switcher is a hard fault
+three weeks later.
+
+`-nostdlib` held until Phase 0 step 8 and is now
+`--specs=nano.specs --specs=nosys.specs` plus a hand-written `_write()`.
+
+Known simplification: `OBJS` uses `$(notdir ...)`, which flattens paths. Fine for a
+flat `src/`; it breaks the day `src/kernel/sched.c` and `src/sched.c` both exist.
+Phase 3 is when that becomes likely.
