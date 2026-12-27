@@ -7,7 +7,6 @@
 #define SWITCH_PERIOD_TICKS 500U
 // stack size constant
 #define STACK_SIZE 512U // Stack size in bytes for each task
-#define NUM_TASKS 2U // Maximum number of tasks supported by the kernel
 #define TASK_STACK_SIZE (STACK_SIZE / sizeof(uint32_t)) // Stack size in words for each task
 
 typedef struct {
@@ -16,13 +15,13 @@ typedef struct {
 
 _Static_assert(STACK_SIZE % 8 == 0, "STACK_SIZE must be a multiple of 8 bytes for proper stack alignment");
 
-static uint32_t task_stacks[NUM_TASKS][TASK_STACK_SIZE] __attribute__((aligned(8))); // Stack memory for each task
+static uint32_t task_stacks[M_MAX_TASKS][TASK_STACK_SIZE] __attribute__((aligned(8))); // Stack memory for each task
 
-__attribute__((used)) static m_tcb_t tcbs[NUM_TASKS]; // Task control blocks, one per task
+__attribute__((used)) static m_tcb_t tcbs[M_MAX_TASKS]; // Task control blocks, one per task
 
 _Static_assert(offsetof(m_tcb_t, saved_sp) == 0, "saved sp must be at offset 0 for asm context switch.");
 _Static_assert(STACK_SIZE > 64, "STACK_SIZE must be greater than 64 bytes");
-_Static_assert(NUM_TASKS > 0, "NUM_TASKS must be greater than zero");
+_Static_assert(M_MAX_TASKS > 0, "M_MAX_TASKS must be greater than zero");
 
 static uint32_t task_count = 0; // Number of tasks currently created
 
@@ -36,7 +35,7 @@ static void m_trap_function(void) {
 }
 
 void m_task_create(void (*task_function)(void)) {
-    if (task_function == NULL || task_count >= NUM_TASKS || m_kernel_is_running()) {
+    if (task_function == NULL || task_count >= M_MAX_TASKS || m_kernel_is_running()) {
         // Invalid task function or maximum number of tasks reached or kernel is already running
         __BKPT(0); // Trigger a breakpoint for debugging purposes
         while(1) {
@@ -112,8 +111,6 @@ __attribute__((naked)) void PendSV_Handler(void) {
     );
 }
 
-_Static_assert(NUM_TASKS == 2, "NUM_TASKS must be equal to 2 for this implementation");
-
 _Static_assert(SYSTICK_RELOAD_VALUE <= 0xFFFFFF, "SysTick reload value exceeds 24 bits");
 _Static_assert(SYSTICK_RELOAD_VALUE != 0, "SysTick reload value must be greater than zero");
 _Static_assert(M_CORE_CLOCK_HZ % M_TICK_RATE_HZ == 0, "M_CORE_CLOCK_HZ must be divisible by M_TICK_RATE_HZ for proper SysTick operation");
@@ -123,8 +120,8 @@ static uint32_t switch_count_down = SWITCH_PERIOD_TICKS; // Counter to track the
 static bool kernel_running = false;
 
 void m_kernel_start(void) {
-    if (task_count != NUM_TASKS) {
-        // Not all tasks have been created, cannot start the kernel
+    if (task_count == 0) {
+        // No tasks have been created, cannot start the kernel
         __BKPT(0); // Trigger a breakpoint for debugging purposes
         while(1) {
             // Infinite loop to halt execution
