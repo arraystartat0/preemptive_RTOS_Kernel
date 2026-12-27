@@ -11,7 +11,7 @@ and how to use it, see the [README](../README.md).
 |---|---|
 | Board | NUCLEO-F302R8 (MB1136) |
 | MCU | STM32F302R8T6 — Cortex-M4F, 72 MHz max, 64 KB flash, 16 KB SRAM |
-| Clock | Default HSI, 8 MHz (no PLL configuration yet) |
+| Clock | 64 MHz from the PLL (HSI/2 × 16), APB1 at 32 MHz. Set by `clock_init()`; the chip resets to HSI, 8 MHz |
 | Debug probe | On-board ST-LINK/V2-1 over SWD |
 | User LED | LD2 on PA5 |
 | User button | B1 on PC13 |
@@ -87,7 +87,7 @@ arm-none-eabi-gdb build/firmware.elf       # then: target extended-remote localh
 ```
 
 `openocd.cfg` selects the ST-LINK interface, SWD transport, and the `stm32f3x` target,
-then asks for 1 MHz on SWCLK — comfortably under the F_cpu/6 ceiling at 8 MHz HSI. The
+then asks for 1 MHz on SWCLK — comfortably under the F_cpu/6 ceiling at 8 MHz HSI, the speed after a reset. The
 ST-LINK only offers fixed divisors, so it clamps to 950 kHz and says so twice on every
 connection. Cosmetic.
 
@@ -124,7 +124,7 @@ CMSIS headers are vendored as individual files from
 [STMicroelectronics/cmsis-device-f3](https://github.com/STMicroelectronics/cmsis-device-f3)
 (`Include/`, branch `master`) plus ARM's CMSIS Core. Only the headers — ST's
 `system_stm32f3xx.c` is deliberately **not** included, since it performs full PLL setup,
-which this project does by hand as its next step. `system_stm32f3xx.h` is still required:
+which this project does by hand in `src/clock.c`. `system_stm32f3xx.h` is still required:
 `stm32f302x8.h` includes it unconditionally.
 
 Using CMSIS headers for register definitions is not a shortcut being taken. Everything
@@ -170,6 +170,8 @@ above the register map — startup, linker script, scheduler, switcher — is wr
   (HSI/2 or HSE/PREDIV) and `PLLMUL` maxes at ×16, so 72 MHz requires HSE — and the
   NUCLEO-64's X3 crystal footprint ships unpopulated. `HPRE` also skips 32 (…16, **64**,
   128…), so a power-of-two assert would wave an illegal divisor through.
+- **Use `monitor reset halt`, never `monitor reset init`.** OpenOCD's `stm32f3x.cfg` sets up
+  this same 64 MHz PLL itself on `reset init`, so broken clock code can look like it works.
 
 ---
 

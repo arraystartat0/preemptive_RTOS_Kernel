@@ -85,8 +85,8 @@ all of that RAM is the two task stacks.
 | 0 | Toolchain, startup code, linker script, serial output | | ✅ done 2026-09-01 |
 | 1 | 1 kHz tick, tick-based delay, GPIO driver | | ✅ done 2026-09-10 |
 | 2 | The context switch between two tasks | | ✅ done 2026-12-25 |
-| – | Raise the clock from 8 to 64 MHz | a few days | ← **next** |
-| 3 | Task control blocks and a round-robin scheduler | 1 week | |
+| – | Raise the clock from 8 to 64 MHz | | ✅ done 2026-12-26 |
+| 3 | Task control blocks and a round-robin scheduler | 1 week | ← **next** |
 | 4 | Task states, blocking delays, priorities, voluntary yield | 1–2 weeks | |
 | 5 | Critical sections, semaphore, mutex with priority inheritance | 1–2 weeks | |
 | 6 | Message queues with timeouts, usable from interrupts | 1 week | |
@@ -169,6 +169,7 @@ Create `m_kernel_config.h` somewhere on your include path. The name must match e
 
 The kernel doesn't set up the clock. `M_CORE_CLOCK_HZ` has to match what your own startup
 code configured, or every time will be wrong. 8 MHz is what this chip runs at after a reset.
+The demo raises it to 64 MHz in `src/clock.c`.
 
 ### 3. Create two tasks and start
 
@@ -339,7 +340,7 @@ than part of the kernel API, and `m_task_delay` will replace it.
 |---|---|
 | `src/m_*` | The kernel |
 | `src/main.c` | The demo application |
-| `src/gpio.*`, `uart.*`, `delay.*`, `clock.h` | Small drivers and helpers for the demo |
+| `src/gpio.*`, `uart.*`, `delay.*`, `clock.*` | Small drivers and helpers for the demo |
 | `src/startup.s`, `linker.ld` | Startup code, vector table and memory layout |
 | `cmsis/` | Register definition headers from Arm and ST |
 | [docs/development.md](docs/development.md) | Board details, toolchain, debugging, STM32F3 pitfalls, reference manuals |

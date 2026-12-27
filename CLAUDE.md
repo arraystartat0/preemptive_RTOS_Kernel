@@ -33,8 +33,8 @@ for 6–8 tasks, but there is no room to be careless.
 - The M4 has an FPU. Build **`-mfloat-abi=soft`** for Phases 0–7. Floating-point
   context save (lazy stacking, S16–S31, the FP bit in EXC_RETURN) is a second hard
   problem stacked on the first. Add it deliberately, later.
-- Staying on default HSI (8 MHz) for now. PLL/clock-tree configuration is a separate
-  rabbit hole and is not needed until much later.
+- The chip resets to HSI (8 MHz). `clock_init()` raises it to 64 MHz through the PLL
+  (HSI/2 x 16), the ceiling without HSE.
 
 ---
 
@@ -76,15 +76,11 @@ for 6–8 tasks, but there is no room to be careless.
 
 ## Status
 
-**Phases 0, 1 and 2 are done, verified on hardware** (Phase 2 on 2026-12-25). Image:
-**4996 text / 100 data / 2416 bss**. Two tasks, `blink` (LD2, sends `A`) and `count`
+**Phases 0, 1 and 2 and the PLL task are done, verified on hardware** (Phase 2 on
+2026-12-25, the PLL on 2026-12-26). Image: **5176 text / 100 data / 2416 bss**. Two tasks, `blink` (LD2, sends `A`) and `count`
 (sends `B`), are switched by SysTick + PendSV every 500 ms.
 
-**Next, in this order:**
-
-1. `uart.c` baud rounding and asserts (see "Next: the PLL task").
-2. The PLL, to 64 MHz.
-3. Phase 3.
+**Next: Phase 3.**
 
 ### Records of finished work
 
@@ -96,7 +92,7 @@ Not loaded automatically. Read the matching section before working on:
 | `startup.s`, vector table, handler names | Phase 0-1: Vector table facts; Phase 0 - COMPLETE |
 | UART, GPIO registers, CMSIS naming, `printf`, linker script | Phase 0-1: Phase 0 traps |
 | Clock tree, SysTick setup | Phase 0-1: Phase 1 step 1; SysTick facts |
-| **PLL** | Phase 0-1: PLL |
+| **PLL**, baud asserts, expected clock register values | Phase 0-1: PLL; PLL to 64 MHz |
 | `MS_TO_TICKS` rounding and overflow, macro and assert bugs | Phase 0-1: ms <-> ticks; macro arithmetic |
 | GPIO driver design | Phase 0-1: Phase 1 step 3 |
 | `Makefile` and `openocd.cfg` reasoning | Phase 0-1: openocd.cfg; Makefile |
@@ -108,29 +104,19 @@ Not loaded automatically. Read the matching section before working on:
 ### Open, not blocking
 
 - Whether to offer an app tick hook (FreeRTOS `vApplicationTickHook`). Undecided.
-- **Stale `todo:` comments**, seven: `main.c` on `setvbuf`; `uart.c` on `_write` and the
-  `BRR` derivation; `startup.s` on `bcs`; two in `gpio.c` (the `MODER` arithmetic, and
+- **Stale `todo:` comments**, six: `main.c` on `setvbuf`; `uart.c` on `_write`;
+  `startup.s` on `bcs`; two in `gpio.c` (the `MODER` arithmetic, and
   bumping `OSPEEDR` for PA5); `m_port.c` on the three `ldr`s before `msr msp`. All but the
   `OSPEEDR` one are answered in the notes.
 
 ---
 
-## Next: the PLL task
+## Clock facts
 
-Read "PLL" in the Phase 0-1 notes first. It has the mandatory enable order, the 64 MHz
-ceiling from HSI, and the `HPRE` gap at 32.
-
-- **Do `uart.c` first, while still at 8 MHz.** The `BRR` division truncates instead of
-  rounding (`(num + den/2) / den`). `BRR` is 69 either way at 8 MHz, so nothing visible
-  changes; at PCLK1 = 32 MHz it is 277 truncated and 278 rounded.
-- Three asserts to write beside it: `BRR` fits 16 bits; `BRR >= 16` (required at
-  `OVER8 = 0`; confirm the wording in RM0365's USART chapter); **achieved baud within ~2%
-  of requested**. The last one turns "enabling the PLL broke the UART" into a build error
-  naming the file. State it by comparing scaled products, not by subtracting unsigned
-  values; `115200 * 102` is nowhere near 32-bit overflow.
-- `clock.h` *describes* the clock tree; it doesn't configure it. After the PLL,
-  `SYSCLK_HZ` and `PPRE1_DIV` have to match what the registers were really set to (APB1
-  max is 36 MHz, so `PPRE1` = /2). UART and SysTick reload both derive from it.
+- `clock_init()` in `clock.c` sets the registers. `clock.h` only *describes* them, and
+  `BRR` and the SysTick reload are calculated from it. **Change both together:** no assert
+  can tell when they disagree.
+- HCLK is 64 MHz and PCLK1 is 32 MHz (APB1 max is 36). 1 ms = 64000 cycles.
 - `SystemCoreClock` is *declared* by `system_stm32f3xx.h` but never *defined*, because
   `system_stm32f3xx.c` was deliberately not kept. Using it compiles and fails at link. The
   fix is `clock.h`, **not** adding ST's file back.
@@ -217,6 +203,8 @@ ceiling from HSI, and the `HPRE` gap at 32.
 - **Start of session:** `target extended-remote localhost:3333`, `compare-sections`, then
   **always** `monitor reset halt` before `continue`. `compare-sections` overwrites RAM from
   `0x20000000`; skip the reset and `printf` HardFaults with `BFAR = 0x40480611`.
+- **Never `monitor reset init`.** OpenOCD sets up the 64 MHz PLL itself there, which hides
+  broken clock code.
 - **Everything matches except `.data`** means GDB isn't connected and is comparing the ELF
   with itself.
 - **Decoding a real fault:** read the registers, frame and RAM **first**, then run
@@ -251,6 +239,7 @@ ceiling from HSI, and the `HPRE` gap at 32.
 preemptive_rtos_kernel/
 ├── cmsis/          (vendored headers only)
 ├── src/
+│   ├── clock.c     (clock_init - PLL to 64 MHz; expected register values in a comment)
 │   ├── clock.h     (SYSCLK/HPRE/PPRE1 inputs; HCLK_HZ + PCLK1_HZ derived; asserts)
 │   ├── delay.c/.h  (delay_ticks - spins on the kernel tick; stopgap until Phase 4)
 │   ├── gpio.c/.h   (gpio_init_output, gpio_write_pin; pin is an index, not a mask)
@@ -282,7 +271,7 @@ preemptive_rtos_kernel/
 | Phase | Content | Est. | Status |
 |---|---|---|---|
 | **0-2** | Toolchain and startup; SysTick and GPIO; the context switch | | ✅ **done** (2026-12-25) |
-| **3** | Task Control Blocks, stack initialization, a real round-robin scheduler, `os_start()` | 1 wk | ← **next, after the PLL** |
+| **3** | Task Control Blocks, stack initialization, a real round-robin scheduler, `os_start()` | 1 wk | ← **next** |
 | **4** | Task states (READY/RUNNING/BLOCKED/SUSPENDED), `os_delay()` that yields instead of spinning, fixed-priority preemption, `os_yield()` | 1–2 wk | |
 | **5** | Critical sections (nestable), counting semaphore, mutex with **priority inheritance** — implement the inversion bug first, observe it on a scope, then fix it | 1–2 wk | |
 | **6** | Fixed-size message queues, blocking send/receive with timeouts, ISR-safe variants using a deferred-yield flag | 1 wk | |
