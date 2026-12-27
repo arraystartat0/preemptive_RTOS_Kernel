@@ -97,7 +97,7 @@ int main(void){
     m_task_create(blink);
     m_task_create(count);
     m_task_create(countC);
-    printf("Merry Christmas!\r\n"); 
-    printf("Booting RTOS Kernel\r\n");    
+    printf("Booting RTOS Kernel\r\n");  
+    printf("Made by Maneet Bhatt\r\n");  
     m_kernel_start();
 }
