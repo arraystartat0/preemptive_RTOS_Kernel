@@ -423,6 +423,46 @@ shape as the `.isr_vector` ordering landmine.
 - **NUCLEO-64 HSE caveat:** the X3 crystal footprint ships **unpopulated**; HSE is fed
   from the ST-LINK's MCO by default. Check UM1724 6.7 before planning around it.
 
+### PLL to 64 MHz - COMPLETE (verified on hardware, 2026-12-26)
+
+**Built**
+
+- `uart.c`: `BRR` rounds to nearest, with three `_Static_assert`s (fits 16 bits, at least
+  16, achieved baud within 2%). Each was seen to fire, with `BAUD_RATE` at 100, 1000000 and
+  484848.
+- `clock.c`: `clock_init()`, called from `main()` before any peripheral setup. In order:
+  flash latency, `PPRE1`, `PLLSRC` and `PLLMUL`, `PLLON`, then `SW`.
+- `clock.h`: `SYSCLK_HZ` = 64000000, `PPRE1_DIV` = 2. No kernel code changed.
+
+**Read back in GDB, stopped at `blink`**
+
+| Register | Value |
+|---|---|
+| `RCC->CFGR` | `0x0038040A` |
+| `FLASH->ACR` | `0x32` |
+| `RCC->CR & 0x03000000` | `0x03000000` (`PLLON`, `PLLRDY`) |
+| `USART2->BRR` | 278 |
+| `SysTick->LOAD` | 63999 |
+
+Serial output and the LED were normal afterwards.
+
+**Traps**
+
+- **CMSIS value constants are already shifted.** `RCC_CFGR_PPRE1_DIV2 << 8` is `0x40000`,
+  the lowest bit of `PLLMUL`: APB1 stays undivided and the multiplier becomes x3.
+- **`FLASH_ACR_LATENCY_1` is 2 wait states.** The suffix is a bit number, not a value.
+- **`&= MASK` without the `~` keeps only that field.** On `SW` it wipes `PPRE1`, leaving
+  APB1 at 64 MHz. It compiles.
+- **A masked single bit is 0 or its bit value, never 1.** Compare `PLLRDY` with 0.
+- **An inverted `PLLRDY` loop may go unnoticed**, because the `SWS` loop after it can end up
+  doing the waiting.
+- **Runtime `assert()` is wrong for the baud checks.** It reports through the UART being set
+  up, and a value read back from `BRR` has already lost its upper bits.
+- **The asserts only check what `clock.h` claims.** They can't tell whether the registers
+  match it.
+- **`monitor reset init` sets up this same PLL from OpenOCD**, hiding broken clock code. Use
+  `reset halt`.
+
 ### ms <-> ticks: option B (public APIs take ticks)
 
 Chosen shape: `MS_TO_TICKS` is public and applied **at the call site** -

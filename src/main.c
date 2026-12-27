@@ -6,6 +6,7 @@
 #include "m_kernel.h"
 #include "delay.h"
 #include "gpio.h"
+#include "clock.h"
 
 // golden variables to populate the .data and .bss sections
 volatile uint32_t golden_data = 0xDEADBEEF; // This variable is initialized and should be in .data
@@ -75,6 +76,8 @@ int main(void){
     if(!is_data_properly_initialized()) {
         while(1); 
     }
+
+    clock_init();
 
     // never set after uart init, the GPIOA clock needs to be enabled before initializing the UART2 peripheral, which uses GPIOA pins for TX and RX.
     gpio_init_output(GPIOA, 5); // Initialize PA5 as output
