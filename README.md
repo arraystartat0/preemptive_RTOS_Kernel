@@ -7,9 +7,9 @@ It lets a microcontroller run several independent tasks on one CPU. Each task is
 its own endless loop with its own stack, and the kernel switches between them on a timer.
 The tasks don't have to cooperate or know about each other.
 
-**Current state:** the context switch works on real hardware, with exactly two tasks. There
-is no scheduler, blocking or locking yet, so it isn't ready for use in a real project. You
-can already build it, run it and follow how it works.
+**Current state:** the kernel runs several tasks in turn on real hardware. There are no
+priorities, blocking or locking yet, so it isn't ready for use in a real project. You can
+already build it, run it and follow how it works.
 
 - [Why this exists](#why-this-exists)
 - [Scope](#scope)
@@ -60,21 +60,22 @@ of half-tested ones.
 
 ## Where it is now
 
-*Last updated 2026-12-26.*
+*Last updated 2026-12-27.*
 
 | Works today | Not there yet |
 |---|---|
-| Two tasks, each with its own 512-byte stack | More than two tasks |
-| Automatic switching every 500 ms, driven by a timer | A scheduler, or task priorities |
+| As many tasks as you configure, each with its own 512-byte stack | Different stack sizes for different tasks |
+| Round-robin scheduling: each task runs for 500 ms in turn, driven by a timer | Task priorities |
 | An interrupted task resumes with its registers and local variables intact | Blocking delays: a waiting task still uses CPU time |
 | 1 kHz tick count | Locks, semaphores or queues |
 | Common mistakes stop at a breakpoint instead of failing silently | Stack overflow detection |
 
-The switching, the saved registers and the tick were all tested on the board. The method and
-results are in the [Phase 2 notes](docs/phase-2-notes.md).
+The switching, the saved registers, the tick and the task order were all tested on the board,
+with up to three tasks. The methods and results are in the [Phase 2](docs/phase-2-notes.md)
+and [Phase 3](docs/phase-3-notes.md) notes.
 
-The kernel itself takes about 0.6 KB of flash and 1 KB of RAM (unoptimized build). Nearly
-all of that RAM is the two task stacks.
+The kernel itself takes about 0.7 KB of flash (unoptimized build). It uses 516 bytes of RAM
+for each task you allow, nearly all of it stack, plus a few bytes of its own.
 
 ---
 
@@ -86,8 +87,8 @@ all of that RAM is the two task stacks.
 | 1 | 1 kHz tick, tick-based delay, GPIO driver | | ✅ done 2026-09-10 |
 | 2 | The context switch between two tasks | | ✅ done 2026-12-25 |
 | – | Raise the clock from 8 to 64 MHz | | ✅ done 2026-12-26 |
-| 3 | Task control blocks and a round-robin scheduler | 1 week | ← **next** |
-| 4 | Task states, blocking delays, priorities, voluntary yield | 1–2 weeks | |
+| 3 | Task control blocks and a round-robin scheduler | | ✅ done 2026-12-27 |
+| 4 | Task states, blocking delays, priorities, voluntary yield | 1–2 weeks | ← **next** |
 | 5 | Critical sections, semaphore, mutex with priority inheritance | 1–2 weeks | |
 | 6 | Message queues with timeouts, usable from interrupts | 1 week | |
 | 7 | Stack overflow detection, fault decoding, asserts | 1 week | |
@@ -125,9 +126,9 @@ make
 make flash
 ```
 
-Then open the board's virtual COM port at 115200 baud, 8N1. After a short boot message, one
-task blinks the green LED and sends `A`, while the other sends `B`. Expect about ten `B`s
-for every `A`. The kernel switches between the two every 500 ms.
+Then open the board's virtual COM port at 115200 baud, 8N1. After a short boot message, three
+tasks take turns, 500 ms each. One blinks the green LED and sends `A`, one sends `B` and one
+sends `C`. Expect about five `B`s, then about five `C`s, with an `A` roughly every 3 seconds.
 
 The demo is in [src/main.c](src/main.c).
 
@@ -165,13 +166,16 @@ Create `m_kernel_config.h` somewhere on your include path. The name must match e
 
 #define M_CORE_CLOCK_HZ 8000000U  // the speed your CPU really runs at
 #define M_TICK_RATE_HZ  1000U     // ticks per second
+#define M_MAX_TASKS     2U        // the most tasks you will create
 ```
 
 The kernel doesn't set up the clock. `M_CORE_CLOCK_HZ` has to match what your own startup
 code configured, or every time will be wrong. 8 MHz is what this chip runs at after a reset.
 The demo raises it to 64 MHz in `src/clock.c`.
 
-### 3. Create two tasks and start
+`M_MAX_TASKS` reserves memory for that many tasks, whether or not you create them all.
+
+### 3. Create your tasks and start
 
 ```c
 #include "m_kernel.h"
@@ -210,7 +214,9 @@ Neither task ever gives up the CPU, yet both counters keep rising. That is preem
 ### Rules to know
 
 - **A task must never return.** Write it as an endless loop.
-- **Create exactly two tasks**, both before `m_kernel_start()`.
+- **Create between 1 and `M_MAX_TASKS` tasks**, all before `m_kernel_start()`.
+- **A waiting task still takes its full turn.** With three tasks, each one runs for 500 ms and
+  then waits a second for its next turn.
 - **Don't give tasks pointers to `main`'s local variables.** Starting the kernel discards
   `main`'s stack. Use `static` or global variables.
 - **Keep stack use small.** Each task has 512 bytes, 64 of which are needed to save its
@@ -229,11 +235,13 @@ With no debugger attached, the chip ends up in its HardFault handler instead.
 
 | What you see | Likely cause |
 |---|---|
-| Stops in `m_task_create` | A `NULL` function, a third task, or the kernel is already running |
-| Stops in `m_kernel_start` | Fewer than two tasks were created |
+| Stops in `m_task_create` | A `NULL` function, more than `M_MAX_TASKS` tasks, or the kernel is already running |
+| Stops in `m_kernel_start` | No tasks were created |
 | Stops in `m_trap_function` | A task returned |
 | Link error: `multiple definition` of a handler | Your code also defines one of the kernel's handlers |
 | Build error: `must be divisible by M_TICK_RATE_HZ` | The clock speed isn't an exact multiple of the tick rate |
+| Build error: `M_MAX_TASKS` undeclared | It's missing from your `m_kernel_config.h` |
+| Link error: `region RAM overflowed` | `M_MAX_TASKS` is too high for the RAM you have left |
 
 ---
 
@@ -256,10 +264,10 @@ void m_task_create(void (*task_function)(void));
 ```
 
 Registers a function as a task and prepares its stack. The task doesn't run until
-`m_kernel_start()`. The first task created is the first to run.
+`m_kernel_start()`. Tasks run in the order they were created, then start again from the first.
 
-Stops at a breakpoint if `task_function` is `NULL`, if two tasks already exist, or if the
-kernel is already running.
+Stops at a breakpoint if `task_function` is `NULL`, if `M_MAX_TASKS` tasks already exist, or
+if the kernel is already running.
 
 ### `m_kernel_start`
 
@@ -270,7 +278,7 @@ void m_kernel_start(void);
 Starts the tick and runs the first task. It never returns. After this, only tasks and
 interrupt handlers run, and the kernel switches tasks every 500 ticks.
 
-Stops at a breakpoint unless exactly two tasks have been created.
+Stops at a breakpoint if no tasks have been created.
 
 ### `m_kernel_get_tick_count`
 
@@ -316,15 +324,15 @@ Set in your `m_kernel_config.h`:
 |---|---|---|
 | `M_CORE_CLOCK_HZ` | CPU clock speed in Hz | Must be an exact multiple of `M_TICK_RATE_HZ` |
 | `M_TICK_RATE_HZ` | Ticks per second | Clock ÷ tick rate must be between 2 and 16,777,216 |
+| `M_MAX_TASKS` | The most tasks you can create. Each reserves 516 bytes of RAM. | At least 1, and it must fit in RAM |
 
-The number of tasks (2), the stack size (512 bytes) and the switch period (500 ticks) are
-fixed inside `m_port.c` for now.
+The stack size (512 bytes) and the switch period (500 ticks) are fixed inside `m_port.c` for
+now.
 
 ### Planned additions
 
 | Phase | Addition |
 |---|---|
-| 3 | A scheduler that isn't limited to two tasks |
 | 4 | `m_task_delay` (a delay that blocks), priorities, voluntary yield |
 | 5 | Critical sections, semaphore, mutex |
 | 6 | Message queues |
@@ -346,4 +354,5 @@ than part of the kernel API, and `m_task_delay` will replace it.
 | [docs/development.md](docs/development.md) | Board details, toolchain, debugging, STM32F3 pitfalls, reference manuals |
 | [docs/phase-0-1-notes.md](docs/phase-0-1-notes.md) | How bring-up went, and the problems found |
 | [docs/phase-2-notes.md](docs/phase-2-notes.md) | How the context switch works, why it is built that way, and how it was tested |
+| [docs/phase-3-notes.md](docs/phase-3-notes.md) | How the round-robin scheduler was built and tested |
 | [CLAUDE.md](CLAUDE.md) | Working notes for the next phase |

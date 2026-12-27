@@ -67,6 +67,15 @@ static void count(void) {
     }
 }
 
+static void countC(void) {
+    volatile int counter = 0;
+    for(;;) {
+        counter++; // Increment the counter
+        uart2_putc('C'); // Send 'C' over UART2
+        delay_ticks(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
+    }
+}
+
 int main(void){
     // Verify that the startup code correctly cleared RAM for .bss
     if (!is_bss_properly_zeroed()) {
@@ -87,6 +96,7 @@ int main(void){
     setvbuf(stdout, NULL, _IONBF, 0);   
     m_task_create(blink);
     m_task_create(count);
+    m_task_create(countC);
     printf("Merry Christmas!\r\n"); 
     printf("Booting RTOS Kernel\r\n");    
     m_kernel_start();

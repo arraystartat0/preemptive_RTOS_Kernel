@@ -76,11 +76,11 @@ for 6–8 tasks, but there is no room to be careless.
 
 ## Status
 
-**Phases 0, 1 and 2 and the PLL task are done, verified on hardware** (Phase 2 on
-2026-12-25, the PLL on 2026-12-26). Image: **5176 text / 100 data / 2416 bss**. Two tasks, `blink` (LD2, sends `A`) and `count`
-(sends `B`), are switched by SysTick + PendSV every 500 ms.
+**Phases 0 to 3 and the PLL task are done, verified on hardware** (Phase 3 on 2026-12-27).
+Image: **5300 text / 104 data / 3448 bss**. Three tasks run round-robin, 500 ms each, on
+SysTick + PendSV: `blink` (LD2, sends `A`), `count` (sends `B`) and `countC` (sends `C`).
 
-**Next: Phase 3.**
+**Next: Phase 4.**
 
 ### Records of finished work
 
@@ -100,6 +100,7 @@ Not loaded automatically. Read the matching section before working on:
 | Why SVC launch, SysTick ownership, header layout | Phase 2: Phase 2 design review |
 | How each switch step was verified, and the `R4-R11` test | Phase 2: Build record; design review |
 | Full debugging and verification detail | Phase 2: Verification techniques; Debug-session facts |
+| TCB layout, `select_next_task`, calling C from PendSV | [Phase 3 notes](docs/phase-3-notes.md) |
 
 ### Open, not blocking
 
@@ -123,28 +124,29 @@ Not loaded automatically. Read the matching section before working on:
 
 ---
 
-## Phase 3 starting point
+## Phase 4 starting point
 
-**What is hardcoded for two tasks today, all in `m_port.c`:**
+**The scheduler today, all in `m_port.c`:**
 
-- `PendSV_Handler` picks the next task with `eor r2, r2, #1`, and a `_Static_assert` pins
-  `NUM_TASKS == 2`.
-- `SVC_Handler` always launches row 0 of `task_stack_pointers`. `current_task_index`
-  starts at 0 to match.
-- `m_kernel_start` traps unless exactly `NUM_TASKS` tasks were created.
-- Task state is three separate statics: `task_stacks`, `task_stack_pointers`,
-  `current_task_index`. The TCB is these bundled into a struct.
+- `m_tcb_t` holds only `saved_sp`. Task state, wake time and priority would be added after it.
+- `tcbs[M_MAX_TASKS]` and `task_stacks[M_MAX_TASKS]` are matched by row. `task_count` is how
+  many tasks exist, and the scheduler wraps there.
+- `current_tcb` points at the running task's TCB. `current_tcb - tcbs` is the task number.
+- `select_next_task()` is C, called by PendSV with `bl`. It picks the next TCB no matter what
+  that task is doing, so **this is where READY/BLOCKED and priorities go**.
+- `SVC_Handler` launches whatever `current_tcb` points at, which starts as `&tcbs[0]`.
 - `SWITCH_PERIOD_TICKS` (500) and `STACK_SIZE` (512) are private to `m_port.c`, not in
   `m_kernel_config.h`.
+- There is no idle task. Once tasks can block, something has to run when all of them are.
 
-**Constraints Phase 3 has to respect:**
+**Constraints any scheduler change has to respect:**
 
 - **Saved SP is the first TCB member**, offset 0, with
   `_Static_assert(offsetof(...) == 0)` in the same file. The handlers are `naked` with
   *basic* asm, which can't take `offsetof` operands.
-- **Calling C from PendSV:** `bl` overwrites `LR`, which holds EXC_RETURN. Push it paired
-  with another register (AAPCS 8-byte alignment). The callee may also trash `R0-R3` and
-  `R12`, including a PSP value held in `r0`.
+- **Calling C from PendSV:** `bl` overwrites `LR`, which holds EXC_RETURN, so it is pushed
+  with `r4` (AAPCS 8-byte alignment). The callee may also trash `R0-R3` and `R12`, so PendSV
+  reloads `r1` and `r2` afterwards.
 - **Variables read only from asm need `__attribute__((used))`.** At `-O2` GCC deletes them
   otherwise.
 - **"Current" is updated in PendSV.** That is race-free *only while SysTick and PendSV
@@ -152,7 +154,7 @@ Not loaded automatically. Read the matching section before working on:
 - **PendSV must stay at the lowest priority.** If it preempted an ISR, the live `R4-R11`
   would be the ISR's, saved as the task's.
 - Task functions are application code. The kernel gets a function pointer, and could pass
-  an argument through the forged `R0`. The row number is the task ID and isn't exposed.
+  an argument through the forged `R0`. The task number isn't exposed.
 - Stacks are 512 B with no `printf` in tasks. A task that calls `printf` needs several
   hundred bytes more.
 
@@ -164,7 +166,7 @@ Not loaded automatically. Read the matching section before working on:
 - Forged frame: `xPSR` = `0x01000000` (T bit), `PC` = task with **bit 0 clear**, `LR` =
   `m_trap_function`. Vector table entries are the opposite: bit 0 **set**.
 - `m_kernel_start` resets MSP from the vector table and runs `svc 0` in one asm block.
-  `SVC_Handler` restores task 0, writes `LR = 0xFFFFFFFD`, and enables SysTick there, so no
+  `SVC_Handler` restores the task at `current_tcb`, writes `LR = 0xFFFFFFFD`, and enables SysTick there, so no
   switch can arrive before the first task runs. `CONTROL` is never written by hand.
 - `svc` with PRIMASK set escalates to HardFault.
 - Hardware may add a padding word to keep the stacked frame 8-byte aligned. It records
@@ -215,7 +217,7 @@ Not loaded automatically. Read the matching section before working on:
   a handler. The 7th word is the faulting PC, if the handler pushed nothing.
 - `BFAR`/`MMFAR` mean something only if `BFARVALID`/`MMARVALID` is set in CFSR. CFSR and
   HFSR bits are sticky: a reset before the run avoids decoding an old fault.
-- **6 breakpoints, 4 watchpoints.** A watchpoint on `current_task_index` halts on every
+- **6 breakpoints, 4 watchpoints.** A watchpoint on `current_tcb` halts on every
   switch at full speed. Check that GDB says **"Hardware"** watchpoint. DWT can't see writes
   made by the debugger.
 - SysTick stops while the core is halted, so tick intervals across a halt undercount.
@@ -243,11 +245,11 @@ preemptive_rtos_kernel/
 │   ├── clock.h     (SYSCLK/HPRE/PPRE1 inputs; HCLK_HZ + PCLK1_HZ derived; asserts)
 │   ├── delay.c/.h  (delay_ticks - spins on the kernel tick; stopgap until Phase 4)
 │   ├── gpio.c/.h   (gpio_init_output, gpio_write_pin; pin is an index, not a mask)
-│   ├── main.c      (.data/.bss acceptance checks, the blink and count tasks, kernel start)
+│   ├── main.c      (.data/.bss acceptance checks, the three demo tasks, kernel start)
 │   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_task_create, m_kernel_start,
 │   │                m_kernel_get_tick_count, m_kernel_is_running)
-│   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ)
-│   ├── m_port.c    (stacks, m_task_create, start, SVC/PendSV/SysTick handlers; all state
+│   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ, M_MAX_TASKS)
+│   ├── m_port.c    (stacks, TCBs, select_next_task, m_task_create, start, SVC/PendSV/SysTick handlers; all state
 │   │                is static here)
 │   ├── m_port.h    (internal: handler prototypes)
 │   ├── startup.s
@@ -255,7 +257,8 @@ preemptive_rtos_kernel/
 ├── docs/
 │   ├── development.md    (toolchain, debug session, F3 pitfalls, references)
 │   ├── phase-0-1-notes.md
-│   └── phase-2-notes.md
+│   ├── phase-2-notes.md
+│   └── phase-3-notes.md
 ├── build/          (gitignored)
 ├── linker.ld, Makefile, openocd.cfg
 └── CLAUDE.md, README.md
@@ -270,9 +273,8 @@ preemptive_rtos_kernel/
 
 | Phase | Content | Est. | Status |
 |---|---|---|---|
-| **0-2** | Toolchain and startup; SysTick and GPIO; the context switch | | ✅ **done** (2026-12-25) |
-| **3** | Task Control Blocks, stack initialization, a real round-robin scheduler, `os_start()` | 1 wk | ← **next** |
-| **4** | Task states (READY/RUNNING/BLOCKED/SUSPENDED), `os_delay()` that yields instead of spinning, fixed-priority preemption, `os_yield()` | 1–2 wk | |
+| **0-3** | Toolchain and startup; SysTick and GPIO; the context switch; TCBs and round-robin | | ✅ **done** (2026-12-27) |
+| **4** | Task states (READY/RUNNING/BLOCKED/SUSPENDED), `os_delay()` that yields instead of spinning, fixed-priority preemption, `os_yield()` | 1–2 wk | ← **next** |
 | **5** | Critical sections (nestable), counting semaphore, mutex with **priority inheritance** — implement the inversion bug first, observe it on a scope, then fix it | 1–2 wk | |
 | **6** | Fixed-size message queues, blocking send/receive with timeouts, ISR-safe variants using a deferred-yield flag | 1 wk | |
 | **7** | Stack overflow detection (paint `0xDEADBEEF`, check watermarks at switch), fault handlers that decode CFSR/HFSR, static allocation only, `assert` | — | |
