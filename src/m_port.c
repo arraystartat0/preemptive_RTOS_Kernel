@@ -10,12 +10,17 @@
 #define NUM_TASKS 2U // Maximum number of tasks supported by the kernel
 #define TASK_STACK_SIZE (STACK_SIZE / sizeof(uint32_t)) // Stack size in words for each task
 
+typedef struct {
+    uint32_t *saved_sp;
+} m_tcb_t;
+
 _Static_assert(STACK_SIZE % 8 == 0, "STACK_SIZE must be a multiple of 8 bytes for proper stack alignment");
 
 static uint32_t task_stacks[NUM_TASKS][TASK_STACK_SIZE] __attribute__((aligned(8))); // Stack memory for each task
 
-__attribute__((used)) static uint32_t *task_stack_pointers[NUM_TASKS]; // Pointer to the top of the stack for the tasks
+__attribute__((used)) static m_tcb_t tcbs[NUM_TASKS]; // Task control blocks, one per task
 
+_Static_assert(offsetof(m_tcb_t, saved_sp) == 0, "saved sp must be at offset 0 for asm context switch.");
 _Static_assert(STACK_SIZE > 64, "STACK_SIZE must be greater than 64 bytes");
 _Static_assert(NUM_TASKS > 0, "NUM_TASKS must be greater than zero");
 
@@ -57,14 +62,15 @@ void m_task_create(void (*task_function)(void)) {
     saved_sp[13] = (uint32_t)m_trap_function; // lr (link register) set to the trap function
     saved_sp[14] = ((uint32_t) task_function) & ~1U; // pc (program counter) set to the task function
     saved_sp[15] = 0x01000000; // xPSR (Thumb state bit set)
-    task_stack_pointers[task_count] = saved_sp; // Store the stack pointer for the new task
+    tcbs[task_count].saved_sp = saved_sp; // Store the stack pointer for the new task
     task_count++; // Increment the task count
 }
 
 __attribute__((naked)) void SVC_Handler(void) {
     __asm volatile (
-        "ldr r0, =task_stack_pointers\n" // Load the address of task_stack_pointers into r0
-        "ldr r0, [r0]\n" // Load the current task's stack pointer into r0
+        "ldr r0, =current_tcb\n" // Load the address of current_tcb into r0
+        "ldr r0, [r0]\n" // Load the address of tcbs into r0
+        "ldr r0, [r0]\n" // Load that task's saved stack pointer into r0 (saved_sp is at offset 0 of the TCB)
         "ldmia r0!, {r4-r11}\n" // Restore r4-r11 from the stack
         "msr psp, r0\n" // Update the Process Stack Pointer (PSP) with the restored stack pointer
         "ldr lr, =0xFFFFFFFD\n" // Set the Link Register (LR) to indicate return to Thread mode using PSP
@@ -75,19 +81,31 @@ __attribute__((naked)) void SVC_Handler(void) {
     );
 }
 
-__attribute__((used)) static uint32_t current_task_index = 0; // Index of the currently running task
+__attribute__((used)) static m_tcb_t *current_tcb = &tcbs[0]; // Pointer to the currently running task's TCB
+
+__attribute__((used)) static void select_next_task(void){
+    // Round-robin: move on to the next TCB, and go back to the first one after the last created task
+    if(current_tcb < &tcbs[task_count]){
+        current_tcb = current_tcb + 1;
+    }
+    if (current_tcb == &tcbs[task_count]){
+        current_tcb = &tcbs[0];
+    }
+}
 
 __attribute__((naked)) void PendSV_Handler(void) {
     __asm volatile (
         "mrs r0, psp\n" // Move the current Process Stack Pointer (PSP) to r0
         "stmdb r0!, {r4-r11}\n" // Store r4-r11 onto the stack (save context)
-        "ldr r1, =current_task_index\n" // Load the address of current_task_index into r1
-        "ldr r2, [r1]\n" // Load the current task index into
-        "ldr r3, =task_stack_pointers\n" // Load the address of task_stack_pointers into r3
-        "str r0, [r3, r2, lsl #2]\n" // Store the current stack pointer for the current task
-        "eor r2, r2, #1\n" // Toggle the task index (0 -> 1 or 1 -> 0)
-        "str r2, [r1]\n" // Update current_task_index with the new task index
-        "ldr r0, [r3, r2, lsl #2]\n" // Load the stack pointer for the next task
+        "ldr r1, =current_tcb\n" // Load the address of current_tcb into r1
+        "ldr r2, [r1]\n" // Load the address of the running task's TCB into r2
+        "str r0, [r2]\n" // Save the task's stack pointer in its TCB (saved_sp is at offset 0)
+        "push {r4, lr}\n" // Save EXC_RETURN (in lr) on the main stack, because bl overwrites lr. r4 only keeps the stack 8-byte aligned
+        "bl select_next_task\n" // Let C update current_tcb. It may also overwrite r0-r3 and r12
+        "pop {r4, lr}\n" // Get EXC_RETURN back for the bx lr at the end
+        "ldr r1, =current_tcb\n" // Load the address again, since the call may have changed r1
+        "ldr r2, [r1]\n" // Load the address of the next task's TCB, chosen by select_next_task
+        "ldr r0, [r2]\n" // Load the next task's saved stack pointer from its TCB
         "ldmia r0!, {r4-r11}\n" // Restore r4-r11 from the stack (restore context)
         "msr psp, r0\n" // Update the Process Stack Pointer (PSP) with the restored stack pointer
         "bx lr\n" // Branch to the address in LR (return from exception)
