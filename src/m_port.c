@@ -65,6 +65,18 @@ void m_task_create(void (*task_function)(void)) {
     task_count++; // Increment the task count
 }
 
+void m_task_yield(void) {
+    if (!m_kernel_is_running() || __get_IPSR() != 0) {
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
+    __DSB(); // Data Synchronization Barrier to ensure all memory accesses are complete before switching tasks
+    __ISB(); // Instruction Synchronization Barrier to ensure all instructions are completed before switching tasks
+}
+
 __attribute__((naked)) void SVC_Handler(void) {
     __asm volatile (
         "ldr r0, =current_tcb\n" // Load the address of current_tcb into r0

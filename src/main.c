@@ -50,29 +50,32 @@ static bool is_bss_properly_zeroed(void) {
 
 static void blink(void) {
     for (;;){
-        gpio_write_pin(GPIOA, 5, GPIO_HIGH); // Set PA5 high
-        delay_ticks(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
-        gpio_write_pin(GPIOA, 5, GPIO_LOW); // Set PA5 low
-        delay_ticks(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
+        // gpio_write_pin(GPIOA, 5, GPIO_HIGH); // Set PA5 high
+        // delay_ticks(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
+        // gpio_write_pin(GPIOA, 5, GPIO_LOW); // Set PA5 low
+        // delay_ticks(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
         uart2_putc('A'); // Send 'A' over UART
+        m_task_yield(); // Voluntarily yield the CPU
     }
 }
 
 static void count(void) {
-    volatile int counter = 0;
+    // volatile int counter = 0;
     for(;;) {
-        counter++; // Increment the counter
+        // counter++; // Increment the counter
         uart2_putc('B'); // Send 'B' over UART2
-        delay_ticks(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
+        // delay_ticks(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
+        m_task_yield(); // Voluntarily yield the CPU
     }
 }
 
 static void countC(void) {
-    volatile int counter = 0;
+    // volatile int counter = 0;
     for(;;) {
-        counter++; // Increment the counter
+        // counter++; // Increment the counter
         uart2_putc('C'); // Send 'C' over UART2
-        delay_ticks(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
+        // delay_ticks(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
+        m_task_yield(); // Voluntarily yield the CPU
     }
 }
 

@@ -20,3 +20,4 @@ uint32_t m_kernel_get_tick_count(void);
 bool m_kernel_is_running(void);
 
 void m_task_create(void (*task_function)(void));
+void m_task_yield(void); // voluntarily yield the CPU to allow other tasks to run
