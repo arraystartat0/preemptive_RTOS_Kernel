@@ -11,13 +11,17 @@
 
 typedef struct {
     uint32_t *saved_sp;
+    enum {
+        TASK_READY,
+        TASK_BLOCKED
+    } state;
 } m_tcb_t;
 
 _Static_assert(STACK_SIZE % 8 == 0, "STACK_SIZE must be a multiple of 8 bytes for proper stack alignment");
 
-static uint32_t task_stacks[M_MAX_TASKS][TASK_STACK_SIZE] __attribute__((aligned(8))); // Stack memory for each task
+static uint32_t task_stacks[M_MAX_TASKS + 1][TASK_STACK_SIZE] __attribute__((aligned(8))); // Stack memory for each task
 
-__attribute__((used)) static m_tcb_t tcbs[M_MAX_TASKS]; // Task control blocks, one per task
+__attribute__((used)) static m_tcb_t tcbs[M_MAX_TASKS + 1]; // Task control blocks, one per task
 
 _Static_assert(offsetof(m_tcb_t, saved_sp) == 0, "saved sp must be at offset 0 for asm context switch.");
 _Static_assert(STACK_SIZE > 64, "STACK_SIZE must be greater than 64 bytes");
@@ -34,17 +38,8 @@ static void m_trap_function(void) {
     }
 }
 
-void m_task_create(void (*task_function)(void)) {
-    if (task_function == NULL || task_count >= M_MAX_TASKS || m_kernel_is_running()) {
-        // Invalid task function or maximum number of tasks reached or kernel is already running
-        __BKPT(0); // Trigger a breakpoint for debugging purposes
-        while(1) {
-            // Infinite loop to halt execution
-        }
-    }
-
-    // Initialize the stack for the new task
-    uint32_t *saved_sp = &task_stacks[task_count][TASK_STACK_SIZE - 16]; // Point to the bottom of the stack frame
+static void setup_task_stack(uint32_t slot_num, void(*task_function) (void)){
+    uint32_t *saved_sp = &task_stacks[slot_num][TASK_STACK_SIZE - 16]; // Point to the bottom of the stack frame
     saved_sp[0] = 0x04040404; // r4
     saved_sp[1] = 0x05050505; // r5
     saved_sp[2] = 0x06060606; // r6
@@ -61,7 +56,21 @@ void m_task_create(void (*task_function)(void)) {
     saved_sp[13] = (uint32_t)m_trap_function; // lr (link register) set to the trap function
     saved_sp[14] = ((uint32_t) task_function) & ~1U; // pc (program counter) set to the task function
     saved_sp[15] = 0x01000000; // xPSR (Thumb state bit set)
-    tcbs[task_count].saved_sp = saved_sp; // Store the stack pointer for the new task
+    tcbs[slot_num].saved_sp = saved_sp; // Store the stack pointer for the new task
+    tcbs[slot_num].state = TASK_READY;
+}
+
+void m_task_create(void (*task_function)(void)) {
+    if (task_function == NULL || task_count >= M_MAX_TASKS || m_kernel_is_running()) {
+        // Invalid task function or maximum number of tasks reached or kernel is already running
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+
+    // Initialize the stack for the new task
+    setup_task_stack(task_count, task_function);
     task_count++; // Increment the task count
 }
 
@@ -94,15 +103,20 @@ __attribute__((naked)) void SVC_Handler(void) {
 
 __attribute__((used)) static m_tcb_t *current_tcb = &tcbs[0]; // Pointer to the currently running task's TCB
 
-__attribute__((used)) static void select_next_task(void){
-    // Round-robin: move on to the next TCB, and go back to the first one after the last created task
-    if(current_tcb < &tcbs[task_count]){
-        current_tcb = current_tcb + 1;
+__attribute__((used)) static void select_next_task(void) {
+    // Round-robin: skips tasks that are not ready and falls back to idle task
+    for (uint32_t i = 0; i < task_count; i++){
+        current_tcb++;
+        if (current_tcb >= &tcbs[task_count]) {
+            current_tcb = &tcbs[0];
+        }
+        if(current_tcb->state == TASK_READY){
+            return;
+        }
     }
-    if (current_tcb == &tcbs[task_count]){
-        current_tcb = &tcbs[0];
-    }
+    current_tcb = &tcbs[M_MAX_TASKS];
 }
+
 
 __attribute__((naked)) void PendSV_Handler(void) {
     __asm volatile (
@@ -127,6 +141,12 @@ _Static_assert(SYSTICK_RELOAD_VALUE <= 0xFFFFFF, "SysTick reload value exceeds 2
 _Static_assert(SYSTICK_RELOAD_VALUE != 0, "SysTick reload value must be greater than zero");
 _Static_assert(M_CORE_CLOCK_HZ % M_TICK_RATE_HZ == 0, "M_CORE_CLOCK_HZ must be divisible by M_TICK_RATE_HZ for proper SysTick operation");
 
+static void m_idle_task(void){
+    for(;;){
+        // loop forever
+    }
+}
+
 static volatile uint32_t tick_count = 0;
 static uint32_t switch_count_down = SWITCH_PERIOD_TICKS; // Counter to track the number of ticks for task switching
 static bool kernel_running = false;
@@ -139,6 +159,7 @@ void m_kernel_start(void) {
             // Infinite loop to halt execution
         }
     }
+    setup_task_stack(M_MAX_TASKS, m_idle_task);
     // Set the reload value for the SysTick timer
     SysTick->LOAD = SYSTICK_RELOAD_VALUE;
     // Reset the current value of the SysTick timer
