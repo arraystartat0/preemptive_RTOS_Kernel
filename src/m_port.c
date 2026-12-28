@@ -11,6 +11,8 @@
 
 typedef struct {
     uint32_t *saved_sp;
+    uint32_t sleep_time;
+    uint32_t num_of_ticks_asked;
     enum {
         TASK_READY,
         TASK_BLOCKED
@@ -180,11 +182,38 @@ void m_kernel_start(void) {
 
 void SysTick_Handler(void) {
     tick_count++; // Increment the global tick count on each SysTick interrupt
+    bool did_tick_wake_up_task = false; // Flag to track if any task was woken up
+    for(uint32_t i = 0; i < task_count; i++){
+        if(tcbs[i].state == TASK_BLOCKED && (m_kernel_get_tick_count() - tcbs[i].sleep_time > tcbs[i].num_of_ticks_asked)){
+            tcbs[i].state = TASK_READY;
+            did_tick_wake_up_task = true;
+        }
+    }
+    if (did_tick_wake_up_task && current_tcb == &tcbs[M_MAX_TASKS]) {
+        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
+    }
     switch_count_down--; // Decrement the task switch counter
     if (switch_count_down == 0) {
         switch_count_down = SWITCH_PERIOD_TICKS; // Reset the counter for the next switch
         SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
     }
+}
+
+void m_task_delay(uint32_t ticks){
+    if (!m_kernel_is_running() || __get_IPSR() != 0) {
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    if (ticks == 0){
+        m_task_yield();
+        return; // No delay needed for zero ticks
+    }
+    current_tcb->sleep_time = m_kernel_get_tick_count();
+    current_tcb->num_of_ticks_asked = ticks;
+    current_tcb->state = TASK_BLOCKED;
+    m_task_yield(); // Yield the CPU to allow other tasks to run while this task is blocked
 }
 
 uint32_t m_kernel_get_tick_count(void) {

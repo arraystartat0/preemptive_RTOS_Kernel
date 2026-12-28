@@ -21,3 +21,4 @@ bool m_kernel_is_running(void);
 
 void m_task_create(void (*task_function)(void));
 void m_task_yield(void); // voluntarily yield the CPU to allow other tasks to run
+void m_task_delay(uint32_t ticks); // delay the current task for a specified number of ticks, allowing other tasks to run during this period.
