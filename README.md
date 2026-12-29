@@ -7,9 +7,9 @@ It lets a microcontroller run several independent tasks on one CPU. Each task is
 its own endless loop with its own stack, and the kernel switches between them on a timer.
 The tasks don't have to cooperate or know about each other.
 
-**Current state:** the kernel runs several tasks in turn on real hardware. There are no
-priorities, blocking or locking yet, so it isn't ready for use in a real project. You can
-already build it, run it and follow how it works.
+**Current state:** the kernel runs tasks by priority on real hardware, and a waiting task uses no
+CPU time. There are no locks, semaphores or queues yet, so it isn't ready for use in a real
+project. You can already build it, run it and follow how it works.
 
 - [Why this exists](#why-this-exists)
 - [Scope](#scope)
@@ -60,22 +60,23 @@ of half-tested ones.
 
 ## Where it is now
 
-*Last updated 2026-12-27.*
+*Last updated 2026-12-28.*
 
 | Works today | Not there yet |
 |---|---|
+| Fixed priorities: a more important task interrupts a less important one as soon as it wakes | Changing a task's priority while it runs |
+| Blocking delays: a waiting task uses no CPU time | Locks, semaphores or queues |
+| Tasks of equal priority take turns, 500 ms at a time | Guaranteed equal shares between them (see [Rules to know](#rules-to-know)) |
 | As many tasks as you configure, each with its own 512-byte stack | Different stack sizes for different tasks |
-| Round-robin scheduling: each task runs for 500 ms in turn, driven by a timer | Task priorities |
-| An interrupted task resumes with its registers and local variables intact | Blocking delays: a waiting task still uses CPU time |
-| 1 kHz tick count | Locks, semaphores or queues |
-| Common mistakes stop at a breakpoint instead of failing silently | Stack overflow detection |
+| An interrupted task resumes with its registers and local variables intact | Stack overflow detection |
+| Common mistakes stop at a breakpoint instead of failing silently | Sleeping the CPU when there is nothing to do |
 
-The switching, the saved registers, the tick and the task order were all tested on the board,
-with up to three tasks. The methods and results are in the [Phase 2](docs/phase-2-notes.md)
-and [Phase 3](docs/phase-3-notes.md) notes.
+The switching, delays, priorities and launch order were tested on the board, with up to three
+tasks. The methods and results are in the [Phase 2](docs/phase-2-notes.md),
+[Phase 3](docs/phase-3-notes.md) and [Phase 4](docs/phase-4-notes.md) notes.
 
-The kernel itself takes about 0.7 KB of flash (unoptimized build). It uses 516 bytes of RAM
-for each task you allow, nearly all of it stack, plus a few bytes of its own.
+The kernel itself takes about 1.3 KB of flash (unoptimized build). It uses 532 bytes of RAM
+for each task you allow, nearly all of it stack, plus another 532 bytes for its own idle task.
 
 ---
 
@@ -88,13 +89,13 @@ for each task you allow, nearly all of it stack, plus a few bytes of its own.
 | 2 | The context switch between two tasks | | ✅ done 2026-12-25 |
 | – | Raise the clock from 8 to 64 MHz | | ✅ done 2026-12-26 |
 | 3 | Task control blocks and a round-robin scheduler | | ✅ done 2026-12-27 |
-| 4 | Task states, blocking delays, priorities, voluntary yield | 1–2 weeks | ← **next** |
-| 5 | Critical sections, semaphore, mutex with priority inheritance | 1–2 weeks | |
+| 4 | Task states, blocking delays, priorities, voluntary yield | | ✅ done 2026-12-28 |
+| 5 | Critical sections, semaphore, mutex with priority inheritance | 1–2 weeks | ← **next** |
 | 6 | Message queues with timeouts, usable from interrupts | 1 week | |
 | 7 | Stack overflow detection, fault decoding, asserts | 1 week | |
 | 8 | Timing measurements and a full demo application | 1–2 weeks | |
 
-**Predicted finish: mid-February to early March 2027.** That is 7–10 weeks of steady
+**Predicted finish: mid- to late February 2027.** That is 6–8 weeks of steady
 part-time work from the end of December 2026. The estimates are for time spent working, so
 a break moves the date: there was one of about three months between Phases 1 and 2.
 
@@ -110,6 +111,7 @@ Things to settle before this is offered for others to use. The list grows as the
 - [ ] Choose a license. Until then, there is no permission to reuse the code.
 - [ ] Decide on version numbers, and tag the first release
 - [ ] Move the stack size and switch period into `m_kernel_config.h`, or document why not
+- [ ] Make equal-priority tasks share the CPU fairly, or keep the limit documented
 - [ ] Run the README example on the board (so far it has only been compiled)
 - [ ] Publish the Phase 8 measurements
 
@@ -127,8 +129,9 @@ make flash
 ```
 
 Then open the board's virtual COM port at 115200 baud, 8N1. After a short boot message, three
-tasks take turns, 500 ms each. One blinks the green LED and sends `A`, one sends `B` and one
-sends `C`. Expect about five `B`s, then about five `C`s, with an `A` roughly every 3 seconds.
+tasks of equal priority run. One changes the green LED every second and sends `A` every two
+seconds. The others send `B` and `C` about ten times a second. Expect `BCBCBC...`, with an `A`
+after about every 20 pairs.
 
 The demo is in [src/main.c](src/main.c).
 
@@ -180,43 +183,57 @@ The demo raises it to 64 MHz in `src/clock.c`.
 ```c
 #include "m_kernel.h"
 
-static volatile uint32_t fast_count;
-static volatile uint32_t slow_count;
+static volatile uint32_t busy_count;
+static volatile uint32_t seconds;
 
-// Counts as fast as it can.
-static void fast_task(void) {
+// Never waits. It gets the CPU whenever nothing more important needs it.
+static void busy_task(void) {
     for (;;) {
-        fast_count++;
+        busy_count++;
     }
 }
 
-// Counts once per second.
-static void slow_task(void) {
-    uint32_t last = m_kernel_get_tick_count();
+// Runs once per second, and interrupts busy_task to do it.
+static void seconds_task(void) {
     for (;;) {
-        if (m_kernel_get_tick_count() - last >= M_MS_TO_TICKS(1000)) {
-            last += M_MS_TO_TICKS(1000);
-            slow_count++;
-        }
+        m_task_delay(M_MS_TO_TICKS(1000));
+        seconds++;
     }
 }
 
 int main(void) {
     // Set up clocks and peripherals here, before starting the kernel.
-    m_task_create(fast_task);
-    m_task_create(slow_task);
+    m_task_create(1, busy_task);
+    m_task_create(0, seconds_task);  // lower number = more important
     m_kernel_start();  // never returns
 }
 ```
 
-Neither task ever gives up the CPU, yet both counters keep rising. That is preemption.
+`busy_task` never gives up the CPU, yet `seconds` keeps rising. That is preemption.
+
+### How the kernel chooses a task
+
+- **The most important task that is ready always runs.** A lower number is more important, and
+  0 is the highest.
+- **When a task wakes, it interrupts a less important one straight away.** It doesn't interrupt
+  one of equal priority.
+- **Tasks of equal priority take turns.** The kernel moves on every 500 ticks, or sooner if the
+  running task delays or yields.
+- **When every task is waiting, the kernel runs its own idle task.** You don't create it, and
+  it doesn't count towards `M_MAX_TASKS`.
 
 ### Rules to know
 
 - **A task must never return.** Write it as an endless loop.
 - **Create between 1 and `M_MAX_TASKS` tasks**, all before `m_kernel_start()`.
-- **A waiting task still takes its full turn.** With three tasks, each one runs for 500 ms and
-  then waits a second for its next turn.
+- **A task that never waits blocks everything less important than it.** Those tasks never run.
+  Give long-running work the least important priority, and have the others wait with
+  `m_task_delay()`.
+- **Don't rely on equal tasks getting equal time.** When a more important task runs, the turn
+  order starts again from the task created after it. With unlucky timing, one equal task can
+  get no CPU time at all. If a task must run, give it a more important priority.
+- **Don't delay or yield with interrupts disabled.** The switch can't happen until they are
+  enabled again, so the task carries on running when it should be waiting.
 - **Don't give tasks pointers to `main`'s local variables.** Starting the kernel discards
   `main`'s stack. Use `static` or global variables.
 - **Keep stack use small.** Each task has 512 bytes, 64 of which are needed to save its
@@ -235,7 +252,10 @@ With no debugger attached, the chip ends up in its HardFault handler instead.
 
 | What you see | Likely cause |
 |---|---|
-| Stops in `m_task_create` | A `NULL` function, more than `M_MAX_TASKS` tasks, or the kernel is already running |
+| Stops in `m_task_create` | A `NULL` function, the reserved priority `UINT32_MAX`, more than `M_MAX_TASKS` tasks, or the kernel is already running |
+| Stops in `m_task_delay` or `m_task_yield` | Called before `m_kernel_start()`, or from an interrupt handler |
+| A task never runs | A more important task never waits, or see the rule about equal tasks above |
+| Build error: `too few arguments to function 'm_task_create'` | Code written before priorities. The priority is now the first argument. |
 | Stops in `m_kernel_start` | No tasks were created |
 | Stops in `m_trap_function` | A task returned |
 | Link error: `multiple definition` of a handler | Your code also defines one of the kernel's handlers |
@@ -253,6 +273,8 @@ Everything here comes from `m_kernel.h`. Public names start with `m_` or `M_`.
 |---|---|---|
 | [`m_task_create`](#m_task_create) | Register a task | `main`, before start |
 | [`m_kernel_start`](#m_kernel_start) | Start running tasks | `main`, once |
+| [`m_task_delay`](#m_task_delay) | Wait without using CPU time | Tasks |
+| [`m_task_yield`](#m_task_yield) | Let another task run now | Tasks |
 | [`m_kernel_get_tick_count`](#m_kernel_get_tick_count) | Read the time in ticks | Anywhere |
 | [`m_kernel_is_running`](#m_kernel_is_running) | Check whether the kernel has started | Anywhere |
 | [`M_MS_TO_TICKS`, `M_TICKS_TO_MS`](#time-conversion) | Convert between milliseconds and ticks | Anywhere |
@@ -260,14 +282,18 @@ Everything here comes from `m_kernel.h`. Public names start with `m_` or `M_`.
 ### `m_task_create`
 
 ```c
-void m_task_create(void (*task_function)(void));
+void m_task_create(uint32_t priority, void (*task_function)(void));
 ```
 
 Registers a function as a task and prepares its stack. The task doesn't run until
-`m_kernel_start()`. Tasks run in the order they were created, then start again from the first.
+`m_kernel_start()`.
 
-Stops at a breakpoint if `task_function` is `NULL`, if `M_MAX_TASKS` tasks already exist, or
-if the kernel is already running.
+**A lower `priority` number means a more important task**, and 0 is the highest. Several tasks
+can share a number. `UINT32_MAX` is reserved for the kernel's idle task. A task's priority
+can't be changed later.
+
+Stops at a breakpoint if `task_function` is `NULL`, if `priority` is `UINT32_MAX`, if
+`M_MAX_TASKS` tasks already exist, or if the kernel is already running.
 
 ### `m_kernel_start`
 
@@ -275,10 +301,41 @@ if the kernel is already running.
 void m_kernel_start(void);
 ```
 
-Starts the tick and runs the first task. It never returns. After this, only tasks and
-interrupt handlers run, and the kernel switches tasks every 500 ticks.
+Starts the tick and runs the most important task. If several share that priority, the one
+created first runs first. It never returns: after this, only tasks and interrupt handlers run.
 
 Stops at a breakpoint if no tasks have been created.
+
+### `m_task_delay`
+
+```c
+void m_task_delay(uint32_t ticks);
+```
+
+Makes the calling task wait, and lets other tasks run in the meantime. Use `M_MS_TO_TICKS` to
+give the time in milliseconds.
+
+- The task waits **at least** `ticks` full ticks. It becomes ready on the tick after that, so
+  `m_task_delay(1000)` takes 1001 ticks.
+- `ticks` is the earliest the task can run again. If a task of equal or greater importance is
+  using the CPU then, the wait is longer.
+- A loop that does some work and then delays repeats slightly slower than the delay, because
+  the work and the extra tick add up.
+- `m_task_delay(0)` is the same as `m_task_yield()`.
+- Don't pass `UINT32_MAX`. The task would never wake.
+
+Stops at a breakpoint if called before `m_kernel_start()` or from an interrupt handler.
+
+### `m_task_yield`
+
+```c
+void m_task_yield(void);
+```
+
+Gives other tasks of the **same** priority a turn. If there are none ready, the calling task
+carries on. Less important tasks don't run: use `m_task_delay` to let them in.
+
+Stops at a breakpoint if called before `m_kernel_start()` or from an interrupt handler.
 
 ### `m_kernel_get_tick_count`
 
@@ -324,7 +381,7 @@ Set in your `m_kernel_config.h`:
 |---|---|---|
 | `M_CORE_CLOCK_HZ` | CPU clock speed in Hz | Must be an exact multiple of `M_TICK_RATE_HZ` |
 | `M_TICK_RATE_HZ` | Ticks per second | Clock ÷ tick rate must be between 2 and 16,777,216 |
-| `M_MAX_TASKS` | The most tasks you can create. Each reserves 516 bytes of RAM. | At least 1, and it must fit in RAM |
+| `M_MAX_TASKS` | The most tasks you can create. Each reserves 532 bytes of RAM, and the idle task takes 532 more. | At least 1, and it must fit in RAM |
 
 The stack size (512 bytes) and the switch period (500 ticks) are fixed inside `m_port.c` for
 now.
@@ -333,12 +390,8 @@ now.
 
 | Phase | Addition |
 |---|---|
-| 4 | `m_task_delay` (a delay that blocks), priorities, voluntary yield |
 | 5 | Critical sections, semaphore, mutex |
 | 6 | Message queues |
-
-The demo waits with `delay_ticks()` from `src/delay.c`. That is a temporary helper rather
-than part of the kernel API, and `m_task_delay` will replace it.
 
 ---
 
@@ -348,11 +401,12 @@ than part of the kernel API, and `m_task_delay` will replace it.
 |---|---|
 | `src/m_*` | The kernel |
 | `src/main.c` | The demo application |
-| `src/gpio.*`, `uart.*`, `delay.*`, `clock.*` | Small drivers and helpers for the demo |
+| `src/gpio.*`, `uart.*`, `clock.*` | Small drivers and helpers for the demo |
 | `src/startup.s`, `linker.ld` | Startup code, vector table and memory layout |
 | `cmsis/` | Register definition headers from Arm and ST |
 | [docs/development.md](docs/development.md) | Board details, toolchain, debugging, STM32F3 pitfalls, reference manuals |
 | [docs/phase-0-1-notes.md](docs/phase-0-1-notes.md) | How bring-up went, and the problems found |
 | [docs/phase-2-notes.md](docs/phase-2-notes.md) | How the context switch works, why it is built that way, and how it was tested |
 | [docs/phase-3-notes.md](docs/phase-3-notes.md) | How the round-robin scheduler was built and tested |
+| [docs/phase-4-notes.md](docs/phase-4-notes.md) | How delays, the idle task and priorities were built and tested, and their known limits |
 | [CLAUDE.md](CLAUDE.md) | Working notes for the next phase |

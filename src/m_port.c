@@ -9,10 +9,13 @@
 #define STACK_SIZE 512U // Stack size in bytes for each task
 #define TASK_STACK_SIZE (STACK_SIZE / sizeof(uint32_t)) // Stack size in words for each task
 
+#define IDLE_PRIORITY UINT32_MAX
+
 typedef struct {
     uint32_t *saved_sp;
     uint32_t sleep_time;
     uint32_t num_of_ticks_asked;
+    uint32_t priority; // smaller = higher
     enum {
         TASK_READY,
         TASK_BLOCKED
@@ -40,7 +43,7 @@ static void m_trap_function(void) {
     }
 }
 
-static void setup_task_stack(uint32_t slot_num, void(*task_function) (void)){
+static void setup_task_stack(uint32_t slot_num, uint32_t priority, void(*task_function) (void)){
     uint32_t *saved_sp = &task_stacks[slot_num][TASK_STACK_SIZE - 16]; // Point to the bottom of the stack frame
     saved_sp[0] = 0x04040404; // r4
     saved_sp[1] = 0x05050505; // r5
@@ -60,10 +63,11 @@ static void setup_task_stack(uint32_t slot_num, void(*task_function) (void)){
     saved_sp[15] = 0x01000000; // xPSR (Thumb state bit set)
     tcbs[slot_num].saved_sp = saved_sp; // Store the stack pointer for the new task
     tcbs[slot_num].state = TASK_READY;
+    tcbs[slot_num].priority = priority;
 }
 
-void m_task_create(void (*task_function)(void)) {
-    if (task_function == NULL || task_count >= M_MAX_TASKS || m_kernel_is_running()) {
+void m_task_create(uint32_t priority, void (*task_function)(void)) {
+    if (task_function == NULL || task_count >= M_MAX_TASKS || m_kernel_is_running() || priority == IDLE_PRIORITY) {
         // Invalid task function or maximum number of tasks reached or kernel is already running
         __BKPT(0); // Trigger a breakpoint for debugging purposes
         while(1) {
@@ -72,7 +76,7 @@ void m_task_create(void (*task_function)(void)) {
     }
 
     // Initialize the stack for the new task
-    setup_task_stack(task_count, task_function);
+    setup_task_stack(task_count, priority, task_function);
     task_count++; // Increment the task count
 }
 
@@ -106,17 +110,22 @@ __attribute__((naked)) void SVC_Handler(void) {
 __attribute__((used)) static m_tcb_t *current_tcb = &tcbs[0]; // Pointer to the currently running task's TCB
 
 __attribute__((used)) static void select_next_task(void) {
-    // Round-robin: skips tasks that are not ready and falls back to idle task
+    m_tcb_t *best_task = NULL;
+    // Picks the most important READY task. Equal priorities take turns, and idle runs if nothing is READY
     for (uint32_t i = 0; i < task_count; i++){
         current_tcb++;
         if (current_tcb >= &tcbs[task_count]) {
             current_tcb = &tcbs[0];
         }
-        if(current_tcb->state == TASK_READY){
-            return;
+        if(current_tcb->state == TASK_READY && (best_task == NULL || current_tcb->priority < best_task->priority)){
+            best_task = current_tcb;
         }
     }
-    current_tcb = &tcbs[M_MAX_TASKS];
+    if (best_task != NULL) {
+        current_tcb = best_task; // Switch to the highest priority ready task
+    } else {
+        current_tcb = &tcbs[M_MAX_TASKS]; // No ready tasks, switch to idle task
+    }
 }
 
 
@@ -161,7 +170,9 @@ void m_kernel_start(void) {
             // Infinite loop to halt execution
         }
     }
-    setup_task_stack(M_MAX_TASKS, m_idle_task);
+    setup_task_stack(M_MAX_TASKS, IDLE_PRIORITY, m_idle_task);
+    current_tcb = &tcbs[M_MAX_TASKS];
+    select_next_task();
     // Set the reload value for the SysTick timer
     SysTick->LOAD = SYSTICK_RELOAD_VALUE;
     // Reset the current value of the SysTick timer
@@ -182,15 +193,17 @@ void m_kernel_start(void) {
 
 void SysTick_Handler(void) {
     tick_count++; // Increment the global tick count on each SysTick interrupt
-    bool did_tick_wake_up_task = false; // Flag to track if any task was woken up
+    bool should_preempt = false; // Flag to track if any higher priority task was woken
     for(uint32_t i = 0; i < task_count; i++){
         if(tcbs[i].state == TASK_BLOCKED && (m_kernel_get_tick_count() - tcbs[i].sleep_time > tcbs[i].num_of_ticks_asked)){
             tcbs[i].state = TASK_READY;
-            did_tick_wake_up_task = true;
+            if (tcbs[i].priority < current_tcb->priority) {
+                should_preempt = true; // A higher priority task has been woken up
+            }
         }
     }
-    if (did_tick_wake_up_task && current_tcb == &tcbs[M_MAX_TASKS]) {
-        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
+    if (should_preempt) {
+        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Switch now instead of waiting for time slice
     }
     switch_count_down--; // Decrement the task switch counter
     if (switch_count_down == 0) {

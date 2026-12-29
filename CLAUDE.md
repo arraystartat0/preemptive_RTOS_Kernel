@@ -76,11 +76,12 @@ for 6–8 tasks, but there is no room to be careless.
 
 ## Status
 
-**Phases 0 to 3 and the PLL task are done, verified on hardware** (Phase 3 on 2026-12-27).
-Image: **5300 text / 104 data / 3448 bss**. Three tasks run round-robin, 500 ms each, on
-SysTick + PendSV: `blink` (LD2, sends `A`), `count` (sends `B`) and `countC` (sends `C`).
+**Phases 0 to 4 and the PLL task are done, verified on hardware** (Phase 4 on 2026-12-28).
+Image: **5768 text / 104 data / 4040 bss**. Three tasks at priority 1 sleep with
+`m_task_delay`: `blink` (LD2, sends `A` every 2 s), `count` (sends `B`) and `countC` (sends
+`C`), both every 100 ms. Serial shows about 20 `BC` pairs per `A`.
 
-**Next: Phase 4.**
+**Next: Phase 5.**
 
 ### Records of finished work
 
@@ -101,9 +102,16 @@ Not loaded automatically. Read the matching section before working on:
 | How each switch step was verified, and the `R4-R11` test | Phase 2: Build record; design review |
 | Full debugging and verification detail | Phase 2: Verification techniques; Debug-session facts |
 | TCB layout, `select_next_task`, calling C from PendSV | [Phase 3 notes](docs/phase-3-notes.md) |
+| States, idle, `m_task_delay`, priorities, tie rules, FreeRTOS comparison, how each was tested | [Phase 4 notes](docs/phase-4-notes.md) |
 
 ### Open, not blocking
 
+- **Equal-priority tasks can share unevenly, and one can starve.** The search resumes after the
+  task that ran last, even a more important one. In a model, a priority 0 task looping on
+  `m_task_delay(499)` leaves one of two busy equal tasks with no CPU at all. Documented in the
+  README. Whether to fix it is undecided. See Known limits in the Phase 4 notes.
+- The serial output of the Phase 4 preemption test was never recorded, so nothing on file
+  shows a less important task being starved by a busy one.
 - Whether to offer an app tick hook (FreeRTOS `vApplicationTickHook`). Undecided.
 - **Stale `todo:` comments**, six: `main.c` on `setvbuf`; `uart.c` on `_write`;
   `startup.s` on `bcs`; two in `gpio.c` (the `MODER` arithmetic, and
@@ -124,20 +132,38 @@ Not loaded automatically. Read the matching section before working on:
 
 ---
 
-## Phase 4 starting point
+## Phase 5 starting point
 
 **The scheduler today, all in `m_port.c`:**
 
-- `m_tcb_t` holds only `saved_sp`. Task state, wake time and priority would be added after it.
-- `tcbs[M_MAX_TASKS]` and `task_stacks[M_MAX_TASKS]` are matched by row. `task_count` is how
-  many tasks exist, and the scheduler wraps there.
+- `m_tcb_t` holds `saved_sp`, `sleep_time` (the start tick), `num_of_ticks_asked`, `priority`
+  and `state` (`TASK_READY` or `TASK_BLOCKED`). 20 bytes. Running is implied by `current_tcb`.
+- **A lower priority number is more important.** `IDLE_PRIORITY` is `UINT32_MAX`.
+- `tcbs[M_MAX_TASKS + 1]` and `task_stacks[M_MAX_TASKS + 1]` are matched by row. The idle task
+  has the last slot, `M_MAX_TASKS`, and isn't counted in `task_count`.
 - `current_tcb` points at the running task's TCB. `current_tcb - tcbs` is the task number.
-- `select_next_task()` is C, called by PendSV with `bl`. It picks the next TCB no matter what
-  that task is doing, so **this is where READY/BLOCKED and priorities go**.
-- `SVC_Handler` launches whatever `current_tcb` points at, which starts as `&tcbs[0]`.
+- `select_next_task()` answers *who next*: the lowest number among READY tasks, starting after
+  the current one and ending on it, so equal tasks take turns. Idle if none is READY.
+- *Switch now* is answered by whoever pends PendSV: `m_task_yield`, `m_task_delay` (through
+  yield), and `SysTick_Handler`, either because a **strictly** more important task woke or
+  because the 500-tick countdown fired. The countdown isn't reset on a switch.
+- `m_kernel_start` points `current_tcb` at idle and calls `select_next_task()` to choose the
+  first task.
 - `SWITCH_PERIOD_TICKS` (500) and `STACK_SIZE` (512) are private to `m_port.c`, not in
   `m_kernel_config.h`.
-- There is no idle task. Once tasks can block, something has to run when all of them are.
+
+**What Phase 5 runs into:**
+
+- **SysTick wakes any BLOCKED task whose time has passed.** A task blocked on a semaphore has
+  old time fields, so SysTick would wake it. It needs a way to tell the two apart.
+- **Making a task READY needs the preemption check**, which today exists only inside
+  `SysTick_Handler`. Giving a semaphore or unlocking a mutex needs it too.
+- **Pending PendSV with interrupts masked doesn't switch until they are unmasked.** A task that
+  marks itself BLOCKED inside a critical section keeps running until it leaves it.
+- **`m_task_delay` writes the TCB with no protection.** The time fields must be written before
+  `state`, and nothing makes the compiler keep that order. GCC 15.2 does, at `-O0` and `-O2`.
+- **Priority inheritance changes `priority` while tasks run**, so the original value has to be
+  kept somewhere.
 
 **Constraints any scheduler change has to respect:**
 
@@ -150,7 +176,7 @@ Not loaded automatically. Read the matching section before working on:
 - **Variables read only from asm need `__attribute__((used))`.** At `-O2` GCC deletes them
   otherwise.
 - **"Current" is updated in PendSV.** That is race-free *only while SysTick and PendSV
-  share a priority*. Phase 4 will tempt you to change that.
+  share a priority*. The one exception is `m_kernel_start`, before any task has run.
 - **PendSV must stay at the lowest priority.** If it preempted an ISR, the live `R4-R11`
   would be the ISR's, saved as the task's.
 - Task functions are application code. The kernel gets a function pointer, and could pass
@@ -174,8 +200,6 @@ Not loaded automatically. Read the matching section before working on:
 
 **Already known about later phases:**
 
-- **Phase 4:** `delay_ticks` is a stopgap. It is deleted when `m_task_delay` blocks
-  instead. Until then it traps before kernel start and in any ISR (`IPSR != 0`).
 - **Phase 5:** `gpio_init_output` is read-modify-write, so it needs the critical section.
   `gpio_write_pin` uses `BSRR`/`BRR` and doesn't.
 - **Phase 7:** `HardFault_Handler` must pick MSP or PSP from EXC_RETURN bit 2 first thing,
@@ -221,6 +245,12 @@ Not loaded automatically. Read the matching section before working on:
   switch at full speed. Check that GDB says **"Hardware"** watchpoint. DWT can't see writes
   made by the debugger.
 - SysTick stops while the core is halted, so tick intervals across a halt undercount.
+- **`bt` inside a task ends in a made-up caller**, often `__NVIC_SetPriority`. Nothing called
+  the task, so ignore it.
+- **To look at a running board without halting it:** OpenOCD's `read_memory` reads RAM over SWD
+  while tasks run. Take the addresses from `nm`.
+- **Test priorities with a task that never sleeps.** If every task sleeps, any priorities give
+  the same output.
 - `$control` reads SPSEL = 0 in any handler; check it from task code.
 - File statics need the qualifier: `print 'm_port.c'::tick_count`.
 - `call f()` that hits a `BKPT` leaves a dummy frame: `monitor reset halt`, start clean.
@@ -243,13 +273,12 @@ preemptive_rtos_kernel/
 ├── src/
 │   ├── clock.c     (clock_init - PLL to 64 MHz; expected register values in a comment)
 │   ├── clock.h     (SYSCLK/HPRE/PPRE1 inputs; HCLK_HZ + PCLK1_HZ derived; asserts)
-│   ├── delay.c/.h  (delay_ticks - spins on the kernel tick; stopgap until Phase 4)
 │   ├── gpio.c/.h   (gpio_init_output, gpio_write_pin; pin is an index, not a mask)
 │   ├── main.c      (.data/.bss acceptance checks, the three demo tasks, kernel start)
 │   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_task_create, m_kernel_start,
-│   │                m_kernel_get_tick_count, m_kernel_is_running)
+│   │                m_task_delay, m_task_yield, m_kernel_get_tick_count, m_kernel_is_running)
 │   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ, M_MAX_TASKS)
-│   ├── m_port.c    (stacks, TCBs, select_next_task, m_task_create, start, SVC/PendSV/SysTick handlers; all state
+│   ├── m_port.c    (stacks, TCBs, select_next_task, task create/delay/yield, idle, start, SVC/PendSV/SysTick handlers; all state
 │   │                is static here)
 │   ├── m_port.h    (internal: handler prototypes)
 │   ├── startup.s
@@ -258,7 +287,8 @@ preemptive_rtos_kernel/
 │   ├── development.md    (toolchain, debug session, F3 pitfalls, references)
 │   ├── phase-0-1-notes.md
 │   ├── phase-2-notes.md
-│   └── phase-3-notes.md
+│   ├── phase-3-notes.md
+│   └── phase-4-notes.md
 ├── build/          (gitignored)
 ├── linker.ld, Makefile, openocd.cfg
 └── CLAUDE.md, README.md
@@ -268,14 +298,10 @@ preemptive_rtos_kernel/
 
 ## Phase plan
 
-`os_*` names in this table predate the `m_` prefix rule and are descriptive only:
-`os_delay()` is `m_task_delay`, the others get `m_` names when they are designed.
-
 | Phase | Content | Est. | Status |
 |---|---|---|---|
-| **0-3** | Toolchain and startup; SysTick and GPIO; the context switch; TCBs and round-robin | | ✅ **done** (2026-12-27) |
-| **4** | Task states (READY/RUNNING/BLOCKED/SUSPENDED), `os_delay()` that yields instead of spinning, fixed-priority preemption, `os_yield()` | 1–2 wk | ← **next** |
-| **5** | Critical sections (nestable), counting semaphore, mutex with **priority inheritance** — implement the inversion bug first, observe it on a scope, then fix it | 1–2 wk | |
+| **0-4** | Toolchain and startup; SysTick and GPIO; the context switch; TCBs and round-robin; states, blocking delay, yield, fixed priorities | | ✅ **done** (2026-12-28) |
+| **5** | Critical sections (nestable), counting semaphore, mutex with **priority inheritance** — implement the inversion bug first, observe it on a scope, then fix it | 1–2 wk | ← **next** |
 | **6** | Fixed-size message queues, blocking send/receive with timeouts, ISR-safe variants using a deferred-yield flag | 1 wk | |
 | **7** | Stack overflow detection (paint `0xDEADBEEF`, check watermarks at switch), fault handlers that decode CFSR/HFSR, static allocation only, `assert` | — | |
 | **8** | **Prove it.** GPIO toggle on task entry/exit captured on a logic analyzer; context switch latency in cycles via `DWT->CYCCNT`; worst-case interrupt latency published in the README; demo app: sensor task → queue → processing task → UART task with a mutex-protected resource | — | |

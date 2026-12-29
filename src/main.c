@@ -93,9 +93,9 @@ int main(void){
     uart2_init();
     // todo: understand what this does: and why we couldn't just use printf earlier.
     setvbuf(stdout, NULL, _IONBF, 0);   
-    m_task_create(blink);
-    m_task_create(count);
-    m_task_create(countC);
+    m_task_create(1U, blink);
+    m_task_create(1U, count);
+    m_task_create(1U, countC);
     printf("Booting RTOS Kernel\r\n");  
     printf("Made by Maneet Bhatt\r\n");  
     m_kernel_start();
