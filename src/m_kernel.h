@@ -23,3 +23,6 @@ bool m_kernel_is_running(void);
 void m_task_create(uint32_t priority, void (*task_function)(void));
 void m_task_yield(void); // voluntarily yield the CPU to allow other tasks to run
 void m_task_delay(uint32_t ticks); // delay the current task for a specified number of ticks, allowing other tasks to run during this period.
+
+__attribute__((warn_unused_result)) uint32_t m_enter_critical_section(void); // Enter a critical section, disabling interrupts and returning the previous interrupt state
+void m_exit_critical_section(uint32_t prev_state); // Exit a critical section, restoring the previous interrupt state

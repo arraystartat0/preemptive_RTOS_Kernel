@@ -77,14 +77,17 @@ for 6–8 tasks, but there is no room to be careless.
 ## Status
 
 **Phases 0 to 4 and the PLL task are done, verified on hardware** (Phase 4 on 2026-12-28).
-Image: **5876 text / 100 data / 4088 bss**. Three tasks at priority 1 sleep with
+Image: **6012 text / 100 data / 4088 bss**. Three tasks at priority 1 sleep with
 `m_task_delay`: `blink` (LD2, sends `A` every 2 s), `count` (sends `B`) and `countC` (sends
 `C`), both every 100 ms. Serial shows about 20 `BC` pairs per `A`.
 
-**Next: Phase 5**, step 1 (critical sections). No code written yet.
+**Phase 5, step 1 (critical sections) is done.** On 2026-12-29 the board passed nesting, entering
+with interrupts already masked, the masked-interrupts trap and the demo. **Next: step 2.**
 
 **Phase 5 scope, decided 2026-12-29:** take and lock have timeouts, an ISR can give a semaphore,
 and a task can hold more than one mutex.
+Critical sections save and restore `PRIMASK` (the caller keeps the value) instead of using a nesting
+counter, so they are safe when interrupts are already masked. Leaving without entering can't be detected.
 
 **Phases renumbered the same day.** Queues and the stack overflow check moved into Phase 5,
 Phase 6 is measurements and the demo, and Phase 7 is fault handlers, `assert` and cleanup. There is
@@ -167,10 +170,15 @@ Not loaded automatically. Read the matching section before working on:
   0, `select_next_task` refills it and moves the task to the back of the line by copying
   `next_queue_position`. A preempted task still has ticks left, so it keeps its place and resumes.
 - **`next_queue_position` changes only in `select_next_task`.** That runs in PendSV, where nothing
-  can interrupt it halfway. `m_task_yield` just sets `ticks_left_in_turn` to 0. Moving the
-  counter into the yield would be a race.
-- *Switch now* is answered by whoever pends PendSV: `m_task_yield`, `m_task_delay` (through
-  yield), and `SysTick_Handler`, either because a **strictly** more important task woke or
+  can interrupt it halfway. `task_yield_work` just sets `ticks_left_in_turn` to 0. Moving
+  the counter into it would be a race.
+- **`task_yield_work` is `static` and unchecked, for kernel code.** `m_task_yield` is the public
+  version: it checks the caller, then calls it.
+- **To block a task:** enter, write the TCB, call `task_yield_work`, leave. PendSV stays pending while
+  masked, and the switch happens at leave, which is why leave ends with an `ISB`. With the yield after
+  leave, a tick in between made the task yield a second time when it woke.
+- *Switch now* is answered by whoever pends PendSV: `m_task_yield` and `m_task_delay` (through
+  `task_yield_work`), and `SysTick_Handler`, either because a **strictly** more important task woke or
   because the running task used up its turn.
 - `m_kernel_start` points `current_tcb` at idle and calls `select_next_task()` to choose the
   first task.
@@ -185,8 +193,6 @@ Not loaded automatically. Read the matching section before working on:
   `SysTick_Handler`. Giving a semaphore or unlocking a mutex needs it too.
 - **Pending PendSV with interrupts masked doesn't switch until they are unmasked.** A task that
   marks itself BLOCKED inside a critical section keeps running until it leaves it.
-- **`m_task_delay` writes the TCB with no protection.** The time fields must be written before
-  `state`, and nothing makes the compiler keep that order. GCC 15.2 does, at `-O0` and `-O2`.
 - **Priority inheritance changes `priority` while tasks run**, so the original value has to be
   kept somewhere.
 - **An ISR giving a semaphore can interrupt `select_next_task`**, which until now nothing could.
@@ -233,7 +239,7 @@ Not loaded automatically. Read the matching section before working on:
 
 **Already known about later phases:**
 
-- **Phase 5:** `gpio_init_output` is read-modify-write, so it needs the critical section.
+- `gpio_init_output` is read-modify-write, so it uses a critical section.
   `gpio_write_pin` uses `BSRR`/`BRR` and doesn't.
 - **Phase 7:** `HardFault_Handler` must pick MSP or PSP from EXC_RETURN bit 2 first thing,
   before a prologue moves MSP.
@@ -312,7 +318,7 @@ preemptive_rtos_kernel/
 │   ├── gpio.c/.h   (gpio_init_output, gpio_write_pin; pin is an index, not a mask)
 │   ├── main.c      (.data/.bss acceptance checks, the three demo tasks, kernel start)
 │   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_task_create, m_kernel_start,
-│   │                m_task_delay, m_task_yield, m_kernel_get_tick_count, m_kernel_is_running)
+│   │                m_task_delay, m_task_yield, m_enter/m_exit_critical_section, m_kernel_get_tick_count, m_kernel_is_running)
 │   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ, M_MAX_TASKS, M_TIME_SLICE_TICKS)
 │   ├── m_port.c    (stacks, TCBs, select_next_task, task create/delay/yield, idle, start, SVC/PendSV/SysTick handlers; all state
 │   │                is static here)

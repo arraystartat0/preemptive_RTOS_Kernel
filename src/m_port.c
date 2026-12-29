@@ -72,6 +72,13 @@ static void setup_task_stack(uint32_t slot_num, uint32_t priority, void(*task_fu
     tcbs[slot_num].queue_position = 0; // Initialize the queue position for round-robin scheduling
 }
 
+static void task_yield_work(void){
+    current_tcb->ticks_left_in_turn = 0;
+    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
+    __DSB(); // Data Synchronization Barrier to ensure all memory accesses are complete before switching tasks
+    __ISB(); // Instruction Synchronization Barrier to ensure all instructions are completed before switching tasks
+}
+
 void m_task_create(uint32_t priority, void (*task_function)(void)) {
     if (task_function == NULL || task_count >= M_MAX_TASKS || m_kernel_is_running() || priority == IDLE_PRIORITY) {
         // Invalid task function or maximum number of tasks reached or kernel is already running
@@ -87,16 +94,13 @@ void m_task_create(uint32_t priority, void (*task_function)(void)) {
 }
 
 void m_task_yield(void) {
-    if (!m_kernel_is_running() || __get_IPSR() != 0) {
+    if (!m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK()) {
         __BKPT(0); // Trigger a breakpoint for debugging purposes
         while(1) {
             // Infinite loop to halt execution
         }
     }
-    current_tcb->ticks_left_in_turn = 0;
-    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
-    __DSB(); // Data Synchronization Barrier to ensure all memory accesses are complete before switching tasks
-    __ISB(); // Instruction Synchronization Barrier to ensure all instructions are completed before switching tasks
+    task_yield_work();
 }
 
 __attribute__((naked)) void SVC_Handler(void) {
@@ -229,7 +233,7 @@ void SysTick_Handler(void) {
 }
 
 void m_task_delay(uint32_t ticks){
-    if (!m_kernel_is_running() || __get_IPSR() != 0) {
+    if (!m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK()) {
         __BKPT(0); // Trigger a breakpoint for debugging purposes
         while(1) {
             // Infinite loop to halt execution
@@ -239,10 +243,12 @@ void m_task_delay(uint32_t ticks){
         m_task_yield();
         return; // No delay needed for zero ticks
     }
+    uint32_t primask = m_enter_critical_section();
     current_tcb->sleep_time = m_kernel_get_tick_count();
     current_tcb->num_of_ticks_asked = ticks;
     current_tcb->state = TASK_BLOCKED;
-    m_task_yield(); // Yield the CPU to allow other tasks to run while this task is blocked
+    task_yield_work();
+    m_exit_critical_section(primask);
 }
 
 uint32_t m_kernel_get_tick_count(void) {
@@ -251,4 +257,15 @@ uint32_t m_kernel_get_tick_count(void) {
 
 bool m_kernel_is_running(void) {
     return kernel_running;
+}
+
+uint32_t m_enter_critical_section(void){
+    uint32_t primask_val = __get_PRIMASK();
+    __disable_irq();
+    return primask_val;
+}
+
+void m_exit_critical_section(uint32_t primask_val){
+    __set_PRIMASK(primask_val);
+    __ISB(); // make cpu throw away what was fetched and start again with new PRIMASK
 }

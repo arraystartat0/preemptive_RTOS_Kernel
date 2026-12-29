@@ -1,4 +1,5 @@
 #include "gpio.h"
+#include "m_kernel.h"
 #include <stdint.h> 
 #include <stdbool.h>
 
@@ -37,12 +38,15 @@ void gpio_init_output(GPIO_TypeDef *port, uint32_t pin) {
             // Infinite loop to halt execution
         }
     }
+    uint32_t gpio_clk_mask = gpio_clock_mask(port);
+    uint32_t primask = m_enter_critical_section();
     // Initializing GPIO pin as output
-    RCC->AHBENR |= gpio_clock_mask(port);
+    RCC->AHBENR |= gpio_clk_mask;
     __DSB(); // Data Synchronization Barrier to ensure the clock is enabled before proceeding
 
     // TODO: understand these bitwise operations.
     // Clear the 2 bits for Pin
+    
     port->MODER &= ~(3U << (pin * 2U)); 
 
     // Set the bits to 01 for output mode
@@ -56,6 +60,8 @@ void gpio_init_output(GPIO_TypeDef *port, uint32_t pin) {
     port->OSPEEDR &= ~(3U << (pin * 2U)); // Clear speed bits
     port->PUPDR &= ~(3U << (pin * 2U)); // Clear pull-up/pull-down bits
     port->OTYPER &= ~(1U << (pin)); // Clear output type bit (0 for push-pull)
+
+    m_exit_critical_section(primask);
 }
 
 void gpio_write_pin(GPIO_TypeDef *port, uint32_t pin, GPIO_state state) {
