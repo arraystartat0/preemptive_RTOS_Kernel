@@ -19,4 +19,7 @@ uint32_t m_kernel_get_tick_count(void);
 // returns true if the kernel is running, false otherwise. This can be used to check if the kernel has been started and is currently active.
 bool m_kernel_is_running(void);
 
-void m_task_create(void (*task_function)(void));
+// the lower the priority number, the higher priority, UINT32_MAX is reserved for idle and passing it traps.
+void m_task_create(uint32_t priority, void (*task_function)(void));
+void m_task_yield(void); // voluntarily yield the CPU to allow other tasks to run
+void m_task_delay(uint32_t ticks); // delay the current task for a specified number of ticks, allowing other tasks to run during this period.

@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include "uart.h"
 #include "m_kernel.h"
-#include "delay.h"
 #include "gpio.h"
 #include "clock.h"
 
@@ -51,9 +50,9 @@ static bool is_bss_properly_zeroed(void) {
 static void blink(void) {
     for (;;){
         gpio_write_pin(GPIOA, 5, GPIO_HIGH); // Set PA5 high
-        delay_ticks(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
+        m_task_delay(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
         gpio_write_pin(GPIOA, 5, GPIO_LOW); // Set PA5 low
-        delay_ticks(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
+        m_task_delay(M_MS_TO_TICKS(1000)); // Delay for 1000 milliseconds
         uart2_putc('A'); // Send 'A' over UART
     }
 }
@@ -63,7 +62,7 @@ static void count(void) {
     for(;;) {
         counter++; // Increment the counter
         uart2_putc('B'); // Send 'B' over UART2
-        delay_ticks(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
+        m_task_delay(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
     }
 }
 
@@ -72,7 +71,7 @@ static void countC(void) {
     for(;;) {
         counter++; // Increment the counter
         uart2_putc('C'); // Send 'C' over UART2
-        delay_ticks(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
+        m_task_delay(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
     }
 }
 
@@ -94,9 +93,9 @@ int main(void){
     uart2_init();
     // todo: understand what this does: and why we couldn't just use printf earlier.
     setvbuf(stdout, NULL, _IONBF, 0);   
-    m_task_create(blink);
-    m_task_create(count);
-    m_task_create(countC);
+    m_task_create(1U, blink);
+    m_task_create(1U, count);
+    m_task_create(1U, countC);
     printf("Booting RTOS Kernel\r\n");  
     printf("Made by Maneet Bhatt\r\n");  
     m_kernel_start();
