@@ -82,7 +82,7 @@ for each task you allow, nearly all of it stack, plus another 540 bytes for its 
 
 ## What comes next
 
-| Phase | What it adds | Estimate | Status |
+| Phase | What it adds | Target | Status |
 |---|---|---|---|
 | 0 | Toolchain, startup code, linker script, serial output | | ✅ done 2026-09-01 |
 | 1 | 1 kHz tick, tick-based delay, GPIO driver | | ✅ done 2026-09-10 |
@@ -90,16 +90,15 @@ for each task you allow, nearly all of it stack, plus another 540 bytes for its 
 | – | Raise the clock from 8 to 64 MHz | | ✅ done 2026-12-26 |
 | 3 | Task control blocks and a round-robin scheduler | | ✅ done 2026-12-27 |
 | 4 | Task states, blocking delays, priorities, voluntary yield | | ✅ done 2026-12-28 |
-| 5 | Critical sections, semaphore, mutex with priority inheritance | 1–2 weeks | ← **next** |
-| 6 | Message queues with timeouts, usable from interrupts | 1 week | |
-| 7 | Stack overflow detection, fault decoding, asserts | 1 week | |
-| 8 | Timing measurements and a full demo application | 1–2 weeks | |
+| 5 | Critical sections, semaphore, mutex with priority inheritance, message queues, stack overflow detection | 2 January 2027 | ← **next** |
+| 6 | Timing measurements and a full demo application | 7 January 2027 | |
+| 7 | Fault decoding, asserts, documentation and cleanup | 10 January 2027 | |
 
-**Predicted finish: mid- to late February 2027.** That is 6–8 weeks of steady
-part-time work from the end of December 2026. The estimates are for time spent working, so
-a break moves the date: there was one of about three months between Phases 1 and 2.
+**Predicted finish: 10 January 2027.** Phases 2 to 4 took four days at the end of December
+2026, and the rest builds on them. The measurements wait for 7 January, when an oscilloscope and
+logic analyzer are available.
 
-Phase 8 will publish the context switch time, the worst-case interrupt latency, the cost of
+Phase 6 will publish the context switch time, the worst-case interrupt latency, the cost of
 the tick, and the RAM used per task. **None of these have been measured yet.**
 
 ---
@@ -112,7 +111,7 @@ Things to settle before this is offered for others to use. The list grows as the
 - [ ] Decide on version numbers, and tag the first release
 - [ ] Move the stack size into `m_kernel_config.h`, or document why not
 - [ ] Run the README example on the board (so far it has only been compiled)
-- [ ] Publish the Phase 8 measurements
+- [ ] Publish the Phase 6 measurements
 
 ---
 
@@ -388,8 +387,7 @@ The stack size (512 bytes) is fixed inside `m_port.c` for now.
 
 | Phase | Addition |
 |---|---|
-| 5 | Critical sections, semaphore, mutex |
-| 6 | Message queues |
+| 5 | Critical sections, semaphore, mutex, message queues |
 
 ---
 
@@ -407,4 +405,5 @@ The stack size (512 bytes) is fixed inside `m_port.c` for now.
 | [docs/phase-2-notes.md](docs/phase-2-notes.md) | How the context switch works, why it is built that way, and how it was tested |
 | [docs/phase-3-notes.md](docs/phase-3-notes.md) | How the round-robin scheduler was built and tested |
 | [docs/phase-4-notes.md](docs/phase-4-notes.md) | How delays, the idle task and priorities were built and tested, and their known limits |
+| [docs/measurements.md](docs/measurements.md) | What will be measured with a scope or logic analyzer, and the results |
 | [CLAUDE.md](CLAUDE.md) | Working notes for the next phase |

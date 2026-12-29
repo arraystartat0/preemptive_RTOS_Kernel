@@ -81,7 +81,28 @@ Image: **5876 text / 100 data / 4088 bss**. Three tasks at priority 1 sleep with
 `m_task_delay`: `blink` (LD2, sends `A` every 2 s), `count` (sends `B`) and `countC` (sends
 `C`), both every 100 ms. Serial shows about 20 `BC` pairs per `A`.
 
-**Next: Phase 5.**
+**Next: Phase 5**, step 1 (critical sections). No code written yet.
+
+**Phase 5 scope, decided 2026-12-29:** take and lock have timeouts, an ISR can give a semaphore,
+and a task can hold more than one mutex.
+
+**Phases renumbered the same day.** Queues and the stack overflow check moved into Phase 5,
+Phase 6 is measurements and the demo, and Phase 7 is fault handlers, `assert` and cleanup. There is
+no Phase 8. The older notes in `docs/` and the todo in `gpio.c` use the old numbers: their Phase 8
+is now 6, and their Phase 6 is now part of 5.
+
+**Phase 5 steps:** 1 critical sections; 2 separate the reasons for blocking, with timeouts;
+3 one shared "make READY" path, callable from an ISR; 4 semaphore; 5 mutex without inheritance;
+6 cause the inversion; 7 inheritance; 8 message queues; 9 stack overflow check at each switch;
+10 wrap up.
+
+**Target dates (user's, set 2026-12-29):** Phase 5 done 2026-12-31, latest 2027-01-02. Documentation
+of what exists, then measurements on 2027-01-07, then improvements. Everything done by 2027-01-09,
+latest 2027-01-10. The old week estimates were far too long: don't plan from them.
+
+**No oscilloscope or logic analyzer until 2027-01-07.** Everything that needs one goes in
+[docs/measurements.md](docs/measurements.md), to be measured in one session. Tag the commit for each,
+especially the mutex before inheritance.
 
 ### Records of finished work
 
@@ -168,6 +189,14 @@ Not loaded automatically. Read the matching section before working on:
   `state`, and nothing makes the compiler keep that order. GCC 15.2 does, at `-O0` and `-O2`.
 - **Priority inheritance changes `priority` while tasks run**, so the original value has to be
   kept somewhere.
+- **An ISR giving a semaphore can interrupt `select_next_task`**, which until now nothing could.
+  If it wakes a task whose slot was already searched, and that task is less important than the
+  outgoing `current_tcb`, no switch is pended and a still less important task can run.
+- **A timeout and a give can hit the same waiter.** Exactly one may win, and the task has to learn
+  which.
+- **Holding several mutexes:** unlocking one can't just restore the original priority, because
+  another held mutex may still have waiters. A waiter that times out also changes what the owner
+  should have. Owners can themselves be blocked, so inheritance may have to pass along a chain.
 
 **Constraints any scheduler change has to respect:**
 
@@ -208,9 +237,9 @@ Not loaded automatically. Read the matching section before working on:
   `gpio_write_pin` uses `BSRR`/`BRR` and doesn't.
 - **Phase 7:** `HardFault_Handler` must pick MSP or PSP from EXC_RETURN bit 2 first thing,
   before a prologue moves MSP.
-- **Phase 8:** measure at `-O2` and say so. Use `DWT->CYCCNT`; APB1 timers run at
+- **Phase 6:** measure at `-O2` and say so. Use `DWT->CYCCNT`; APB1 timers run at
   PCLK1 x 2 whenever `PPRE1 != 1`.
-- **Phase 8, turn length:** use the measured switch time to work out what a turn costs, as switch
+- **Phase 6, turn length:** use the measured switch time to work out what a turn costs, as switch
   time / turn length, and publish it for the default of 10 ticks. That default is a judgement,
   not a measurement.
 
@@ -295,7 +324,8 @@ preemptive_rtos_kernel/
 │   ├── phase-0-1-notes.md
 │   ├── phase-2-notes.md
 │   ├── phase-3-notes.md
-│   └── phase-4-notes.md
+│   ├── phase-4-notes.md
+│   └── measurements.md  (what to measure with a scope or logic analyzer, and results)
 ├── build/          (gitignored)
 ├── linker.ld, Makefile, openocd.cfg
 └── CLAUDE.md, README.md
@@ -305,13 +335,12 @@ preemptive_rtos_kernel/
 
 ## Phase plan
 
-| Phase | Content | Est. | Status |
+| Phase | Content | Target | Status |
 |---|---|---|---|
 | **0-4** | Toolchain and startup; SysTick and GPIO; the context switch; TCBs and round-robin; states, blocking delay, yield, fixed priorities | | ✅ **done** (2026-12-28) |
-| **5** | Critical sections (nestable), counting semaphore, mutex with **priority inheritance** — implement the inversion bug first, observe it on a scope, then fix it | 1–2 wk | ← **next** |
-| **6** | Fixed-size message queues, blocking send/receive with timeouts, ISR-safe variants using a deferred-yield flag | 1 wk | |
-| **7** | Stack overflow detection (paint `0xDEADBEEF`, check watermarks at switch), fault handlers that decode CFSR/HFSR, static allocation only, `assert` | — | |
-| **8** | **Prove it.** GPIO toggle on task entry/exit captured on a logic analyzer; context switch latency in cycles via `DWT->CYCCNT`; worst-case interrupt latency published in the README; demo app: sensor task → queue → processing task → UART task with a mutex-protected resource | — | |
+| **5** | Critical sections (nestable), counting semaphore (timeouts, give from an ISR), mutex (timeouts, several held at once) with **priority inheritance** — implement the inversion bug first, measure it, then fix it. Fixed-size message queues (blocking send/receive with timeouts, usable from an ISR). Stack overflow detection (paint `0xDEADBEEF`, check watermarks at switch) | 2026-12-31, latest 2027-01-02 | ← **next** |
+| **6** | **Prove it.** Everything in [docs/measurements.md](docs/measurements.md): GPIO toggle on task entry/exit captured on a logic analyzer; context switch latency in cycles via `DWT->CYCCNT`; worst-case interrupt latency published in the README; demo app: sensor task → queue → processing task → UART task with a mutex-protected resource | measure 2027-01-07 | |
+| **7** | Fault handlers that decode CFSR/HFSR, `assert` in place of the repeated `BKPT` loops, stale todos, documentation, the README's release checklist | 2027-01-09, latest 2027-01-10 | |
 
 **Scope discipline:** this is not a general-purpose RTOS. It is a *correct* one with a
 small feature set and measured timing numbers. Four primitives plus a latency table
