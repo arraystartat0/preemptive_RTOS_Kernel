@@ -60,13 +60,13 @@ of half-tested ones.
 
 ## Where it is now
 
-*Last updated 2026-12-28.*
+*Last updated 2026-12-29.*
 
 | Works today | Not there yet |
 |---|---|
 | Fixed priorities: a more important task interrupts a less important one as soon as it wakes | Changing a task's priority while it runs |
 | Blocking delays: a waiting task uses no CPU time | Locks, semaphores or queues |
-| Tasks of equal priority take turns, 500 ms of running time each | Choosing the length of a turn in your settings file |
+| Tasks of equal priority take turns, for as long as you configure | Measured timing, such as what each switch costs |
 | As many tasks as you configure, each with its own 512-byte stack | Different stack sizes for different tasks |
 | An interrupted task resumes with its registers and local variables intact | Stack overflow detection |
 | Common mistakes stop at a breakpoint instead of failing silently | Sleeping the CPU when there is nothing to do |
@@ -110,7 +110,7 @@ Things to settle before this is offered for others to use. The list grows as the
 
 - [ ] Choose a license. Until then, there is no permission to reuse the code.
 - [ ] Decide on version numbers, and tag the first release
-- [ ] Move the stack size and switch period into `m_kernel_config.h`, or document why not
+- [ ] Move the stack size into `m_kernel_config.h`, or document why not
 - [ ] Run the README example on the board (so far it has only been compiled)
 - [ ] Publish the Phase 8 measurements
 
@@ -166,9 +166,10 @@ Create `m_kernel_config.h` somewhere on your include path. The name must match e
 ```c
 #pragma once
 
-#define M_CORE_CLOCK_HZ 8000000U  // the speed your CPU really runs at
-#define M_TICK_RATE_HZ  1000U     // ticks per second
-#define M_MAX_TASKS     2U        // the most tasks you will create
+#define M_CORE_CLOCK_HZ    8000000U  // the speed your CPU really runs at
+#define M_TICK_RATE_HZ     1000U     // ticks per second
+#define M_MAX_TASKS        2U        // the most tasks you will create
+#define M_TIME_SLICE_TICKS 10U       // how long a task runs before an equal one gets a turn
 ```
 
 The kernel doesn't set up the clock. `M_CORE_CLOCK_HZ` has to match what your own startup
@@ -216,7 +217,7 @@ int main(void) {
   0 is the highest.
 - **When a task wakes, it interrupts a less important one straight away.** It doesn't interrupt
   one of equal priority.
-- **Tasks of equal priority take turns.** A turn is 500 ticks of running time. If a more
+- **Tasks of equal priority take turns.** A turn is `M_TIME_SLICE_TICKS` of running time. If a more
   important task interrupts, the turn pauses and carries on afterwards. A task that delays or
   yields gives up the rest of its turn.
 - **When every task is waiting, the kernel runs its own idle task.** You don't create it, and
@@ -257,7 +258,7 @@ With no debugger attached, the chip ends up in its HardFault handler instead.
 | Stops in `m_trap_function` | A task returned |
 | Link error: `multiple definition` of a handler | Your code also defines one of the kernel's handlers |
 | Build error: `must be divisible by M_TICK_RATE_HZ` | The clock speed isn't an exact multiple of the tick rate |
-| Build error: `M_MAX_TASKS` undeclared | It's missing from your `m_kernel_config.h` |
+| Build error: `M_MAX_TASKS` or `M_TIME_SLICE_TICKS` undeclared | It's missing from your `m_kernel_config.h` |
 | Link error: `region RAM overflowed` | `M_MAX_TASKS` is too high for the RAM you have left |
 
 ---
@@ -379,9 +380,9 @@ Set in your `m_kernel_config.h`:
 | `M_CORE_CLOCK_HZ` | CPU clock speed in Hz | Must be an exact multiple of `M_TICK_RATE_HZ` |
 | `M_TICK_RATE_HZ` | Ticks per second | Clock ÷ tick rate must be between 2 and 16,777,216 |
 | `M_MAX_TASKS` | The most tasks you can create. Each reserves 540 bytes of RAM, and the idle task takes 540 more. | At least 1, and it must fit in RAM |
+| `M_TIME_SLICE_TICKS` | How many ticks a task runs before another of equal priority gets a turn. Shorter is more responsive, longer spends less time switching. 10 is a reasonable start. | At least 1 |
 
-The stack size (512 bytes) and the switch period (500 ticks) are fixed inside `m_port.c` for
-now.
+The stack size (512 bytes) is fixed inside `m_port.c` for now.
 
 ### Planned additions
 

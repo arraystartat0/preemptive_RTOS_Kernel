@@ -4,7 +4,6 @@
 #include "stm32f3xx.h" // dispatcher
 // reload value for SysTick timer
 #define SYSTICK_RELOAD_VALUE ((M_CORE_CLOCK_HZ / M_TICK_RATE_HZ) - 1)
-#define SWITCH_PERIOD_TICKS 500U
 // stack size constant
 #define STACK_SIZE 512U // Stack size in bytes for each task
 #define TASK_STACK_SIZE (STACK_SIZE / sizeof(uint32_t)) // Stack size in words for each task
@@ -33,6 +32,7 @@ __attribute__((used)) static m_tcb_t tcbs[M_MAX_TASKS + 1]; // Task control bloc
 _Static_assert(offsetof(m_tcb_t, saved_sp) == 0, "saved sp must be at offset 0 for asm context switch.");
 _Static_assert(STACK_SIZE > 64, "STACK_SIZE must be greater than 64 bytes");
 _Static_assert(M_MAX_TASKS > 0, "M_MAX_TASKS must be greater than zero");
+_Static_assert(M_TIME_SLICE_TICKS > 0, "M_TIME_SLICE_TICKS must be greater than zero");
 
 static uint32_t task_count = 0; // Number of tasks currently created
 
@@ -68,7 +68,7 @@ static void setup_task_stack(uint32_t slot_num, uint32_t priority, void(*task_fu
     tcbs[slot_num].saved_sp = saved_sp; // Store the stack pointer for the new task
     tcbs[slot_num].state = TASK_READY;
     tcbs[slot_num].priority = priority;
-    tcbs[slot_num].ticks_left_in_turn = SWITCH_PERIOD_TICKS; // Initialize the time slice for the task
+    tcbs[slot_num].ticks_left_in_turn = M_TIME_SLICE_TICKS; // Initialize the time slice for the task
     tcbs[slot_num].queue_position = 0; // Initialize the queue position for round-robin scheduling
 }
 
@@ -121,7 +121,7 @@ __attribute__((used)) static void select_next_task(void) {
     if(current_tcb->ticks_left_in_turn == 0){
         next_queue_position++; // The next position at the back of the line
         current_tcb->queue_position = next_queue_position; // Update the queue position
-        current_tcb->ticks_left_in_turn = SWITCH_PERIOD_TICKS; // Reset the time slice for the current task
+        current_tcb->ticks_left_in_turn = M_TIME_SLICE_TICKS; // Reset the time slice for the current task
     }
     // Picks the most important READY task. Equal priorities take turns, and idle runs if nothing is READY
     for (uint32_t i = 0; i < task_count; i++){

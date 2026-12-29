@@ -77,7 +77,7 @@ for 6–8 tasks, but there is no room to be careless.
 ## Status
 
 **Phases 0 to 4 and the PLL task are done, verified on hardware** (Phase 4 on 2026-12-28).
-Image: **5880 text / 100 data / 4088 bss**. Three tasks at priority 1 sleep with
+Image: **5876 text / 100 data / 4088 bss**. Three tasks at priority 1 sleep with
 `m_task_delay`: `blink` (LD2, sends `A` every 2 s), `count` (sends `B`) and `countC` (sends
 `C`), both every 100 ms. Serial shows about 20 `BC` pairs per `A`.
 
@@ -153,8 +153,8 @@ Not loaded automatically. Read the matching section before working on:
   because the running task used up its turn.
 - `m_kernel_start` points `current_tcb` at idle and calls `select_next_task()` to choose the
   first task.
-- `SWITCH_PERIOD_TICKS` (500) and `STACK_SIZE` (512) are private to `m_port.c`, not in
-  `m_kernel_config.h`.
+- `M_TIME_SLICE_TICKS` (10) in `m_kernel_config.h` is the length of a turn. `STACK_SIZE` (512) is
+  still private to `m_port.c`.
 
 **What Phase 5 runs into:**
 
@@ -210,6 +210,9 @@ Not loaded automatically. Read the matching section before working on:
   before a prologue moves MSP.
 - **Phase 8:** measure at `-O2` and say so. Use `DWT->CYCCNT`; APB1 timers run at
   PCLK1 x 2 whenever `PPRE1 != 1`.
+- **Phase 8, turn length:** use the measured switch time to work out what a turn costs, as switch
+  time / turn length, and publish it for the default of 10 ticks. That default is a judgement,
+  not a measurement.
 
 ---
 
@@ -281,7 +284,7 @@ preemptive_rtos_kernel/
 │   ├── main.c      (.data/.bss acceptance checks, the three demo tasks, kernel start)
 │   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_task_create, m_kernel_start,
 │   │                m_task_delay, m_task_yield, m_kernel_get_tick_count, m_kernel_is_running)
-│   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ, M_MAX_TASKS)
+│   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ, M_MAX_TASKS, M_TIME_SLICE_TICKS)
 │   ├── m_port.c    (stacks, TCBs, select_next_task, task create/delay/yield, idle, start, SVC/PendSV/SysTick handlers; all state
 │   │                is static here)
 │   ├── m_port.h    (internal: handler prototypes)

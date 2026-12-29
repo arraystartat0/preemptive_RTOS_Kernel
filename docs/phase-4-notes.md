@@ -15,6 +15,7 @@ checked, and the mistakes made along the way. This is a record: where it disagre
 | 3 | `m_task_delay()`: a task blocks, and SysTick wakes it. `delay.c` and `delay.h` were deleted |
 | 4 | Fixed priorities: the most important READY task runs, and waking one preempts at once |
 | 5 | Fair turns: each task has its own 500-tick turn and a place in line, replacing one shared countdown |
+| 6 | The length of a turn became a setting, `M_TIME_SLICE_TICKS`, and went from 500 ticks to 10 |
 
 ## Decisions
 
@@ -28,7 +29,7 @@ checked, and the mistakes made along the way. This is a record: where it disagre
   `now - start > ticks`. The subtraction is safe when the tick count wraps. Using `>` gives
   *at least* the ticks asked for, so 1000 becomes 1001.
 - **A lower number is more important.** Idle has `UINT32_MAX`, so `m_task_create` traps on it.
-- **Equal tasks queue.** Each has its own 500-tick turn, and only the running task's turn counts
+- **Equal tasks queue.** Each has its own turn of `M_TIME_SLICE_TICKS`, and only the running task's turn counts
   down. When it is used up, or the task yields or blocks, the task joins the back of the line. A
   preempted task keeps the rest of its turn and resumes.
 - **Place in line is a ticket number.** `next_queue_position` goes up by one and the task takes a
@@ -37,6 +38,9 @@ checked, and the mistakes made along the way. This is a record: where it disagre
 - **Only `select_next_task` hands out tickets.** It runs in PendSV, where nothing can interrupt it.
   `m_task_yield` just sets the ticks left to 0.
 - **Waking preempts only for a strictly lower number.** Equal tasks switch when a turn ends.
+- **A turn is 10 ticks by default.** 500 was chosen in Phase 2 so that switches could be seen on
+  the LED. At 500, each of three busy equal tasks waited a full second for its next turn. The cost
+  of a shorter turn is more switching, which Phase 8 will measure.
 - **Launch uses the same search.** `m_kernel_start` calls `select_next_task()`, so the best task
   starts first and equal ones start in creation order.
   Changing `current_tcb` outside PendSV is safe there: no task has run, so there is nothing to
@@ -51,7 +55,7 @@ The scheduling rules are close to the same. The implementation is simpler:
 | Priority numbers | Lower is more important | Higher is more important |
 | Finding the next task | Checks every task | A READY list for each priority |
 | Waking sleepers | Checks every task, every tick | A list sorted by wake time |
-| Time slice | 500 ticks | 1 tick by default |
+| Time slice | A setting, 10 ticks here | 1 tick by default |
 | Turns among equals | A preempted task keeps the rest of its turn | Each list remembers whose turn is next. An interruption can end a turn early |
 | Delay of `n` ticks | At least `n` | Can be up to one tick short |
 
@@ -74,10 +78,12 @@ The scheduling rules are close to the same. The implementation is simpler:
 | Fair turns | `blink` 0, looping on `m_task_delay(499)`; `count` and `countC` 1, never sleeping | Before stage 5: no `C` at all. After: blocks of 5754 to 5756 letters each, over 15 full blocks |
 | Demo after stage 5 | Serial, 32 seconds | 20 `BC` pairs per `A`, sometimes 19, as before |
 
-Everything above "Fair turns" was run before stage 5. Preemption, the 4-`C`s case and launch order
+All of these were run with 500-tick turns. Everything above "Fair turns" was run before stage 5. Preemption, the 4-`C`s case and launch order
 were repeated after it only in simulation, described below.
 
-Final image: 5880 text / 100 data / 4088 bss.
+**10-tick turns have been checked only in simulation and by building**, not on the board.
+
+Final image: 5876 text / 100 data / 4088 bss.
 
 **Not recorded:** the serial output of the preemption test, so nothing on file shows that
 `countC`, the least important task, never ran.
@@ -109,6 +115,17 @@ the registers stubbed out, and driven by simulated ticks:
 | Three busy equal tasks | A third each |
 | Counter wrapping past `UINT32_MAX` | 50% / 50% |
 | Preemption, 4 `C`s per `A`, launch order | The same as on the board before the fix |
+
+The same cases were run again with 10-tick turns:
+
+| Case | Result |
+|---|---|
+| `m_task_delay(499)` | 50% / 50%, and all 9,999 turns were exactly 10 ticks |
+| 300 random timings | The smaller share was 50.0% |
+| Equal priorities, one never sleeping | 18 or 19 `C`s per `A` instead of 4, because `countC` now waits at most 10 ticks for its turn |
+| Demo, preemption, launch order | Unchanged |
+
+`M_TIME_SLICE_TICKS` at 0, or missing, fails the build.
 
 ---
 
