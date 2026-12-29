@@ -16,6 +16,8 @@ typedef struct {
     uint32_t sleep_time;
     uint32_t num_of_ticks_asked;
     uint32_t priority; // smaller = higher
+    uint32_t ticks_left_in_turn;
+    uint32_t queue_position;
     enum {
         TASK_READY,
         TASK_BLOCKED
@@ -33,6 +35,8 @@ _Static_assert(STACK_SIZE > 64, "STACK_SIZE must be greater than 64 bytes");
 _Static_assert(M_MAX_TASKS > 0, "M_MAX_TASKS must be greater than zero");
 
 static uint32_t task_count = 0; // Number of tasks currently created
+
+__attribute__((used)) static m_tcb_t *current_tcb = &tcbs[0]; // Pointer to the currently running task's TCB
 
 static void m_trap_function(void) {
     // This function is called when a task returns, which should never happen.
@@ -64,6 +68,8 @@ static void setup_task_stack(uint32_t slot_num, uint32_t priority, void(*task_fu
     tcbs[slot_num].saved_sp = saved_sp; // Store the stack pointer for the new task
     tcbs[slot_num].state = TASK_READY;
     tcbs[slot_num].priority = priority;
+    tcbs[slot_num].ticks_left_in_turn = SWITCH_PERIOD_TICKS; // Initialize the time slice for the task
+    tcbs[slot_num].queue_position = 0; // Initialize the queue position for round-robin scheduling
 }
 
 void m_task_create(uint32_t priority, void (*task_function)(void)) {
@@ -87,6 +93,7 @@ void m_task_yield(void) {
             // Infinite loop to halt execution
         }
     }
+    current_tcb->ticks_left_in_turn = 0;
     SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
     __DSB(); // Data Synchronization Barrier to ensure all memory accesses are complete before switching tasks
     __ISB(); // Instruction Synchronization Barrier to ensure all instructions are completed before switching tasks
@@ -107,18 +114,26 @@ __attribute__((naked)) void SVC_Handler(void) {
     );
 }
 
-__attribute__((used)) static m_tcb_t *current_tcb = &tcbs[0]; // Pointer to the currently running task's TCB
+static uint32_t next_queue_position = 0; // Goes up by one each time a task joins the back of the line. A lower queue_position means a longer wait
 
 __attribute__((used)) static void select_next_task(void) {
     m_tcb_t *best_task = NULL;
+    if(current_tcb->ticks_left_in_turn == 0){
+        next_queue_position++; // The next position at the back of the line
+        current_tcb->queue_position = next_queue_position; // Update the queue position
+        current_tcb->ticks_left_in_turn = SWITCH_PERIOD_TICKS; // Reset the time slice for the current task
+    }
     // Picks the most important READY task. Equal priorities take turns, and idle runs if nothing is READY
     for (uint32_t i = 0; i < task_count; i++){
-        current_tcb++;
-        if (current_tcb >= &tcbs[task_count]) {
-            current_tcb = &tcbs[0];
+        m_tcb_t *task = &tcbs[i];
+        if (task->state != TASK_READY) {
+            continue; // A sleeping task can't be picked
         }
-        if(current_tcb->state == TASK_READY && (best_task == NULL || current_tcb->priority < best_task->priority)){
-            best_task = current_tcb;
+        if (best_task == NULL || task->priority < best_task->priority) {
+            best_task = task; // First READY task found, or a more important one
+        } else if (task->priority == best_task->priority
+                   && (next_queue_position - task->queue_position) > (next_queue_position - best_task->queue_position)) {
+            best_task = task; // Equal priority, but this one has waited longer
         }
     }
     if (best_task != NULL) {
@@ -159,7 +174,6 @@ static void m_idle_task(void){
 }
 
 static volatile uint32_t tick_count = 0;
-static uint32_t switch_count_down = SWITCH_PERIOD_TICKS; // Counter to track the number of ticks for task switching
 static bool kernel_running = false;
 
 void m_kernel_start(void) {
@@ -205,10 +219,12 @@ void SysTick_Handler(void) {
     if (should_preempt) {
         SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Switch now instead of waiting for time slice
     }
-    switch_count_down--; // Decrement the task switch counter
-    if (switch_count_down == 0) {
-        switch_count_down = SWITCH_PERIOD_TICKS; // Reset the counter for the next switch
-        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
+    // Only the running task uses up its turn. It can already be 0 if this tick lands between m_task_yield clearing it and PendSV
+    if (current_tcb->ticks_left_in_turn > 0) {
+        current_tcb->ticks_left_in_turn--;
+    }
+    if (current_tcb->ticks_left_in_turn == 0) {
+        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Turn used up: trigger PendSV for context switching
     }
 }
 

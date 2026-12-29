@@ -66,7 +66,7 @@ of half-tested ones.
 |---|---|
 | Fixed priorities: a more important task interrupts a less important one as soon as it wakes | Changing a task's priority while it runs |
 | Blocking delays: a waiting task uses no CPU time | Locks, semaphores or queues |
-| Tasks of equal priority take turns, 500 ms at a time | Guaranteed equal shares between them (see [Rules to know](#rules-to-know)) |
+| Tasks of equal priority take turns, 500 ms of running time each | Choosing the length of a turn in your settings file |
 | As many tasks as you configure, each with its own 512-byte stack | Different stack sizes for different tasks |
 | An interrupted task resumes with its registers and local variables intact | Stack overflow detection |
 | Common mistakes stop at a breakpoint instead of failing silently | Sleeping the CPU when there is nothing to do |
@@ -75,8 +75,8 @@ The switching, delays, priorities and launch order were tested on the board, wit
 tasks. The methods and results are in the [Phase 2](docs/phase-2-notes.md),
 [Phase 3](docs/phase-3-notes.md) and [Phase 4](docs/phase-4-notes.md) notes.
 
-The kernel itself takes about 1.3 KB of flash (unoptimized build). It uses 532 bytes of RAM
-for each task you allow, nearly all of it stack, plus another 532 bytes for its own idle task.
+The kernel itself takes about 1.4 KB of flash (unoptimized build). It uses 540 bytes of RAM
+for each task you allow, nearly all of it stack, plus another 540 bytes for its own idle task.
 
 ---
 
@@ -111,7 +111,6 @@ Things to settle before this is offered for others to use. The list grows as the
 - [ ] Choose a license. Until then, there is no permission to reuse the code.
 - [ ] Decide on version numbers, and tag the first release
 - [ ] Move the stack size and switch period into `m_kernel_config.h`, or document why not
-- [ ] Make equal-priority tasks share the CPU fairly, or keep the limit documented
 - [ ] Run the README example on the board (so far it has only been compiled)
 - [ ] Publish the Phase 8 measurements
 
@@ -217,8 +216,9 @@ int main(void) {
   0 is the highest.
 - **When a task wakes, it interrupts a less important one straight away.** It doesn't interrupt
   one of equal priority.
-- **Tasks of equal priority take turns.** The kernel moves on every 500 ticks, or sooner if the
-  running task delays or yields.
+- **Tasks of equal priority take turns.** A turn is 500 ticks of running time. If a more
+  important task interrupts, the turn pauses and carries on afterwards. A task that delays or
+  yields gives up the rest of its turn.
 - **When every task is waiting, the kernel runs its own idle task.** You don't create it, and
   it doesn't count towards `M_MAX_TASKS`.
 
@@ -229,9 +229,6 @@ int main(void) {
 - **A task that never waits blocks everything less important than it.** Those tasks never run.
   Give long-running work the least important priority, and have the others wait with
   `m_task_delay()`.
-- **Don't rely on equal tasks getting equal time.** When a more important task runs, the turn
-  order starts again from the task created after it. With unlucky timing, one equal task can
-  get no CPU time at all. If a task must run, give it a more important priority.
 - **Don't delay or yield with interrupts disabled.** The switch can't happen until they are
   enabled again, so the task carries on running when it should be waiting.
 - **Don't give tasks pointers to `main`'s local variables.** Starting the kernel discards
@@ -254,7 +251,7 @@ With no debugger attached, the chip ends up in its HardFault handler instead.
 |---|---|
 | Stops in `m_task_create` | A `NULL` function, the reserved priority `UINT32_MAX`, more than `M_MAX_TASKS` tasks, or the kernel is already running |
 | Stops in `m_task_delay` or `m_task_yield` | Called before `m_kernel_start()`, or from an interrupt handler |
-| A task never runs | A more important task never waits, or see the rule about equal tasks above |
+| A task never runs | A more important task never waits |
 | Build error: `too few arguments to function 'm_task_create'` | Code written before priorities. The priority is now the first argument. |
 | Stops in `m_kernel_start` | No tasks were created |
 | Stops in `m_trap_function` | A task returned |
@@ -332,8 +329,8 @@ Stops at a breakpoint if called before `m_kernel_start()` or from an interrupt h
 void m_task_yield(void);
 ```
 
-Gives other tasks of the **same** priority a turn. If there are none ready, the calling task
-carries on. Less important tasks don't run: use `m_task_delay` to let them in.
+Ends the calling task's turn, so other tasks of the **same** priority can run. If there are none
+ready, the calling task carries on. Less important tasks don't run: use `m_task_delay` to let them in.
 
 Stops at a breakpoint if called before `m_kernel_start()` or from an interrupt handler.
 
@@ -381,7 +378,7 @@ Set in your `m_kernel_config.h`:
 |---|---|---|
 | `M_CORE_CLOCK_HZ` | CPU clock speed in Hz | Must be an exact multiple of `M_TICK_RATE_HZ` |
 | `M_TICK_RATE_HZ` | Ticks per second | Clock ÷ tick rate must be between 2 and 16,777,216 |
-| `M_MAX_TASKS` | The most tasks you can create. Each reserves 532 bytes of RAM, and the idle task takes 532 more. | At least 1, and it must fit in RAM |
+| `M_MAX_TASKS` | The most tasks you can create. Each reserves 540 bytes of RAM, and the idle task takes 540 more. | At least 1, and it must fit in RAM |
 
 The stack size (512 bytes) and the switch period (500 ticks) are fixed inside `m_port.c` for
 now.

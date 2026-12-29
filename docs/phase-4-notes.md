@@ -14,6 +14,7 @@ checked, and the mistakes made along the way. This is a record: where it disagre
 | 2 | READY and BLOCKED states, and an idle task that runs when nothing is READY |
 | 3 | `m_task_delay()`: a task blocks, and SysTick wakes it. `delay.c` and `delay.h` were deleted |
 | 4 | Fixed priorities: the most important READY task runs, and waking one preempts at once |
+| 5 | Fair turns: each task has its own 500-tick turn and a place in line, replacing one shared countdown |
 
 ## Decisions
 
@@ -27,12 +28,17 @@ checked, and the mistakes made along the way. This is a record: where it disagre
   `now - start > ticks`. The subtraction is safe when the tick count wraps. Using `>` gives
   *at least* the ticks asked for, so 1000 becomes 1001.
 - **A lower number is more important.** Idle has `UINT32_MAX`, so `m_task_create` traps on it.
-- **The search starts after the current task and ends on it**, and a later task wins only with
-  a strictly lower number. That is what makes equal tasks take turns.
-- **Waking preempts only for a strictly lower number.** Equal tasks switch when the 500-tick
-  countdown fires, or when the running one yields or blocks.
-- **Launch uses the same search.** `m_kernel_start` points `current_tcb` at idle and calls
-  `select_next_task()`, so the best task starts first and equal ones start in creation order.
+- **Equal tasks queue.** Each has its own 500-tick turn, and only the running task's turn counts
+  down. When it is used up, or the task yields or blocks, the task joins the back of the line. A
+  preempted task keeps the rest of its turn and resumes.
+- **Place in line is a ticket number.** `next_queue_position` goes up by one and the task takes a
+  copy. The task with the biggest `next_queue_position - queue_position` has waited longest. The
+  subtraction is safe when the counter wraps.
+- **Only `select_next_task` hands out tickets.** It runs in PendSV, where nothing can interrupt it.
+  `m_task_yield` just sets the ticks left to 0.
+- **Waking preempts only for a strictly lower number.** Equal tasks switch when a turn ends.
+- **Launch uses the same search.** `m_kernel_start` calls `select_next_task()`, so the best task
+  starts first and equal ones start in creation order.
   Changing `current_tcb` outside PendSV is safe there: no task has run, so there is nothing to
   save, and SysTick is still off.
 
@@ -46,7 +52,7 @@ The scheduling rules are close to the same. The implementation is simpler:
 | Finding the next task | Checks every task | A READY list for each priority |
 | Waking sleepers | Checks every task, every tick | A list sorted by wake time |
 | Time slice | 500 ticks | 1 tick by default |
-| Turns among equals | Restart after whichever task ran last | Each list remembers whose turn is next |
+| Turns among equals | A preempted task keeps the rest of its turn | Each list remembers whose turn is next. An interruption can end a turn early |
 | Delay of `n` ticks | At least `n` | Can be up to one tick short |
 
 ## Verified on hardware (2026-12-27 and 2026-12-28)
@@ -64,38 +70,52 @@ The scheduling rules are close to the same. The implementation is simpler:
 | Equal priorities, one never sleeping | As above, but `countC` 1 | One `B`, then exactly 4 `C`s per `A` for over two minutes |
 | Launch order | `countC` 0, the others 1; break on all three | `countC`, `blink`, `count` |
 | Reserved priority | `UINT32_MAX` | `SIGTRAP` in `m_task_create`, called from `main` |
-| Final demo | RAM read over SWD while running | `blink` slept at 1001 and 2002, the others at multiples of 101, idle in between |
+| Sleep times in the demo | RAM read over SWD while running | `blink` slept at 1001 and 2002, the others at multiples of 101, idle in between |
+| Fair turns | `blink` 0, looping on `m_task_delay(499)`; `count` and `countC` 1, never sleeping | Before stage 5: no `C` at all. After: blocks of 5754 to 5756 letters each, over 15 full blocks |
+| Demo after stage 5 | Serial, 32 seconds | 20 `BC` pairs per `A`, sometimes 19, as before |
 
-Final image: 5768 text / 104 data / 4040 bss.
+Everything above "Fair turns" was run before stage 5. Preemption, the 4-`C`s case and launch order
+were repeated after it only in simulation, described below.
+
+Final image: 5880 text / 100 data / 4088 bss.
 
 **Not recorded:** the serial output of the preemption test, so nothing on file shows that
 `countC`, the least important task, never ran.
 
 **Not rerun:** the `R4-R11` register test. `PendSV_Handler` didn't change in this phase.
 
-**Checked by building only:** `M_MAX_TASKS` up to 27 links with the demo, and 28 fails with
+**Checked by building only:** `M_MAX_TASKS` at 26 links with the demo, and 27 fails with
 `region RAM overflowed`.
+
+## The equal-task starvation bug
+
+Stage 4 had one shared 500-tick countdown, and the search continued from the task that ran last,
+even if that was a more important one. Whenever a high-priority task went back to sleep, its
+equals started again from the slot after it. With a priority 0 task looping on
+`m_task_delay(499)`, it woke on the same tick as every countdown and took the switch meant for the
+other equal task. One got 100% of the CPU and the other 0%. The board showed the same.
+
+**The first idea wasn't enough.** Giving ties to the task picked longest ago guarantees everyone a
+turn, but not a useful one: in a model, one timing left a task with about one tick in every 500.
+Keeping the rest of an interrupted turn fixed that.
+
+**How the fix was tested off the board.** The C functions from `m_port.c` were compiled on the PC with
+the registers stubbed out, and driven by simulated ticks:
+
+| Case | Result |
+|---|---|
+| `m_task_delay(499)` | 50% / 50% |
+| 300 random timings | The smaller share was never below 49.1% |
+| Three busy equal tasks | A third each |
+| Counter wrapping past `UINT32_MAX` | 50% / 50% |
+| Preemption, 4 `C`s per `A`, launch order | The same as on the board before the fix |
+
+---
 
 ## Known limits
 
-- **Equal tasks can share unevenly, and one can be starved.** The search continues from the
-  task that ran last, even if that was a more important one. Each time a high-priority task
-  goes back to sleep, its equals start again from the slot after it.
-
-  A tick-level model of the scheduler shows how far this goes. It reproduces the demo and the
-  4-`C`s result above, but these figures haven't been measured on the board. One priority 0
-  task calls `m_task_delay(n)` in a loop while two priority 1 tasks never sleep:
-
-  | `n` | CPU shared between the two equal tasks |
-  |---|---|
-  | 299 | 80% / 20% |
-  | 499 | **100% / 0%** |
-  | 999 | 50% / 50% |
-
-  At 499 the high-priority task wakes on the same tick as every countdown. It takes the
-  switch that should have moved to the other equal task.
-- **A task can get a short first turn.** The countdown isn't reset on a switch, so a task that
-  has just been switched in gets whatever is left of the 500 ticks.
+- **A task that never sleeps or yields starves everything less important.** That is how fixed
+  priorities work, not a bug.
 - **`m_task_delay(UINT32_MAX)` never wakes**, because `now - start` can't exceed it.
 - **The write order in `m_task_delay` isn't guaranteed.** The two time fields must be written
   before `state`, or a tick in between could wake the task using old values. They aren't
@@ -118,6 +138,11 @@ Final image: 5768 text / 104 data / 4040 bss.
 - **`READY && no best || lower number`.** Without brackets round the second half, a BLOCKED
   task with a low number wins.
 - **Checking `current_tcb` instead of `tcbs[i]`** in SysTick's wake-up loop.
+- **Raising the task's own `queue_position` instead of the shared counter.** The counter stayed at
+  0, so the subtraction wrapped and the task that had just run looked like the longest waiting.
+- **Counting down every READY task's turn.** Only the running task is using its turn up.
+- **Subtracting from a turn that is already 0.** A tick can land between `m_task_yield` clearing it
+  and PendSV. 0 minus 1 would give a turn of about 4 billion ticks.
 - **Deleting the 500-tick countdown**, twice. Waking and time slicing are separate reasons to
   switch, and both are needed. The second time, `-Werror` caught the unused variable.
 - **Testing priorities with tasks that all sleep.** The output is the same as with equal

@@ -77,7 +77,7 @@ for 6–8 tasks, but there is no room to be careless.
 ## Status
 
 **Phases 0 to 4 and the PLL task are done, verified on hardware** (Phase 4 on 2026-12-28).
-Image: **5768 text / 104 data / 4040 bss**. Three tasks at priority 1 sleep with
+Image: **5880 text / 100 data / 4088 bss**. Three tasks at priority 1 sleep with
 `m_task_delay`: `blink` (LD2, sends `A` every 2 s), `count` (sends `B`) and `countC` (sends
 `C`), both every 100 ms. Serial shows about 20 `BC` pairs per `A`.
 
@@ -102,14 +102,10 @@ Not loaded automatically. Read the matching section before working on:
 | How each switch step was verified, and the `R4-R11` test | Phase 2: Build record; design review |
 | Full debugging and verification detail | Phase 2: Verification techniques; Debug-session facts |
 | TCB layout, `select_next_task`, calling C from PendSV | [Phase 3 notes](docs/phase-3-notes.md) |
-| States, idle, `m_task_delay`, priorities, tie rules, FreeRTOS comparison, how each was tested | [Phase 4 notes](docs/phase-4-notes.md) |
+| States, idle, `m_task_delay`, priorities, turns between equal tasks, FreeRTOS comparison, how each was tested | [Phase 4 notes](docs/phase-4-notes.md) |
 
 ### Open, not blocking
 
-- **Equal-priority tasks can share unevenly, and one can starve.** The search resumes after the
-  task that ran last, even a more important one. In a model, a priority 0 task looping on
-  `m_task_delay(499)` leaves one of two busy equal tasks with no CPU at all. Documented in the
-  README. Whether to fix it is undecided. See Known limits in the Phase 4 notes.
 - The serial output of the Phase 4 preemption test was never recorded, so nothing on file
   shows a less important task being starved by a busy one.
 - Whether to offer an app tick hook (FreeRTOS `vApplicationTickHook`). Undecided.
@@ -136,17 +132,25 @@ Not loaded automatically. Read the matching section before working on:
 
 **The scheduler today, all in `m_port.c`:**
 
-- `m_tcb_t` holds `saved_sp`, `sleep_time` (the start tick), `num_of_ticks_asked`, `priority`
-  and `state` (`TASK_READY` or `TASK_BLOCKED`). 20 bytes. Running is implied by `current_tcb`.
+- `m_tcb_t` holds `saved_sp`, `sleep_time` (the start tick), `num_of_ticks_asked`, `priority`,
+  `ticks_left_in_turn`, `queue_position` and `state` (`TASK_READY` or `TASK_BLOCKED`).
+  28 bytes. Running is implied by `current_tcb`.
 - **A lower priority number is more important.** `IDLE_PRIORITY` is `UINT32_MAX`.
 - `tcbs[M_MAX_TASKS + 1]` and `task_stacks[M_MAX_TASKS + 1]` are matched by row. The idle task
   has the last slot, `M_MAX_TASKS`, and isn't counted in `task_count`.
 - `current_tcb` points at the running task's TCB. `current_tcb - tcbs` is the task number.
-- `select_next_task()` answers *who next*: the lowest number among READY tasks, starting after
-  the current one and ending on it, so equal tasks take turns. Idle if none is READY.
+- `select_next_task()` answers *who next*: the lowest priority number among READY tasks, and on a
+  tie the one that joined the back of the line longest ago. Idle if none is READY. It searches
+  `tcbs[]` from slot 0, so where `current_tcb` points doesn't affect the result.
+- **Turns.** `SysTick_Handler` counts down only the running task's `ticks_left_in_turn`. When it is
+  0, `select_next_task` refills it and moves the task to the back of the line by copying
+  `next_queue_position`. A preempted task still has ticks left, so it keeps its place and resumes.
+- **`next_queue_position` changes only in `select_next_task`.** That runs in PendSV, where nothing
+  can interrupt it halfway. `m_task_yield` just sets `ticks_left_in_turn` to 0. Moving the
+  counter into the yield would be a race.
 - *Switch now* is answered by whoever pends PendSV: `m_task_yield`, `m_task_delay` (through
   yield), and `SysTick_Handler`, either because a **strictly** more important task woke or
-  because the 500-tick countdown fired. The countdown isn't reset on a switch.
+  because the running task used up its turn.
 - `m_kernel_start` points `current_tcb` at idle and calls `select_next_task()` to choose the
   first task.
 - `SWITCH_PERIOD_TICKS` (500) and `STACK_SIZE` (512) are private to `m_port.c`, not in
