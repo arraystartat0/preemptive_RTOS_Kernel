@@ -77,15 +77,16 @@ for 6–8 tasks, but there is no room to be careless.
 ## Status
 
 **Phases 0 to 4 and the PLL task are done, verified on hardware** (Phase 4 on 2026-12-28).
-Image: **6012 text / 100 data / 4104 bss**. Three tasks at priority 1 sleep with
+Image: **6032 text / 100 data / 4104 bss**. Three tasks at priority 1 sleep with
 `m_task_delay`: `blink` (LD2, sends `A` every 2 s), `count` (sends `B`) and `countC` (sends
 `C`), both every 100 ms. Serial shows about 20 `BC` pairs per `A`.
 
 **Phase 5, step 1 (critical sections) is done.** On 2026-12-29 the board passed nesting, entering
 with interrupts already masked, the masked-interrupts trap and the demo.
 
-**Step 2 (reasons for blocking) is written and builds, but hasn't run on the board.** Check that the demo
-still prints about 20 `BC` pairs per `A` before relying on it. **Next: step 3.**
+**Steps 2 (reasons for blocking) and 3 (`wake_task`) are written and build, but haven't run on the board.**
+Check that the demo still prints about 20 `BC` pairs per `A`, for each commit in turn, before testing
+step 4. **Next: step 4.**
 
 **Phase 5 scope, decided 2026-12-29:** take and lock have timeouts, an ISR can give a semaphore,
 and a task can hold more than one mutex.
@@ -163,7 +164,13 @@ Not loaded automatically. Read the matching section before working on:
   `ticks_left_in_turn`, `queue_position`, `addr_of_waiting` (the object it's blocked on, `NULL` for a
   delay), `wake_reason` (`TIMED_OUT` or `OBTAINED`) and `state` (`TASK_READY` or `TASK_BLOCKED`).
   32 bytes. Running is implied by `current_tcb`.
-- **Whoever wakes a task writes `wake_reason`, clears `addr_of_waiting`, then sets `TASK_READY` last.**
+- **`wake_task(tcb, reason)` is the only way to make a blocked task READY.** It writes `wake_reason`,
+  clears `addr_of_waiting`, sets `TASK_READY` last, and pends PendSV if the task is strictly more
+  important than `current_tcb`. The caller must hold a critical section that also covers its check that
+  the task is still BLOCKED. Otherwise a give and a timeout could both wake it.
+- **`select_next_task` masks interrupts for its whole search**, so an ISR can't wake a task whose slot was
+  already passed. Masked time grows with the task count. It is measured in Phase 6. If it is too long,
+  the options are `BASEPRI`, then a READY list per priority.
 - Asking for `UINT32_MAX` ticks means wait forever: SysTick's `>` can never be true.
 - **A lower priority number is more important.** `IDLE_PRIORITY` is `UINT32_MAX`.
 - `tcbs[M_MAX_TASKS + 1]` and `task_stacks[M_MAX_TASKS + 1]` are matched by row. The idle task
@@ -195,15 +202,10 @@ Not loaded automatically. Read the matching section before working on:
 
 - **Anything that blocks a task must set its time fields too**, or SysTick wakes it using the times
   left from its last delay.
-- **Making a task READY needs the preemption check**, which today exists only inside
-  `SysTick_Handler`. Giving a semaphore or unlocking a mutex needs it too.
 - **Pending PendSV with interrupts masked doesn't switch until they are unmasked.** A task that
   marks itself BLOCKED inside a critical section keeps running until it leaves it.
 - **Priority inheritance changes `priority` while tasks run**, so the original value has to be
   kept somewhere.
-- **An ISR giving a semaphore can interrupt `select_next_task`**, which until now nothing could.
-  If it wakes a task whose slot was already searched, and that task is less important than the
-  outgoing `current_tcb`, no switch is pended and a still less important task can run.
 - **A timeout and a give can hit the same waiter.** Exactly one may win, and the task has to learn
   which.
 - **Holding several mutexes:** unlocking one can't just restore the original priority, because

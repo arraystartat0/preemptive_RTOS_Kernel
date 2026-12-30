@@ -128,6 +128,7 @@ __attribute__((naked)) void SVC_Handler(void) {
 static uint32_t next_queue_position = 0; // Goes up by one each time a task joins the back of the line. A lower queue_position means a longer wait
 
 __attribute__((used)) static void select_next_task(void) {
+    uint32_t primask = m_enter_critical_section();
     m_tcb_t *best_task = NULL;
     if(current_tcb->ticks_left_in_turn == 0){
         next_queue_position++; // The next position at the back of the line
@@ -152,6 +153,7 @@ __attribute__((used)) static void select_next_task(void) {
     } else {
         current_tcb = &tcbs[M_MAX_TASKS]; // No ready tasks, switch to idle task
     }
+    m_exit_critical_section(primask);
 }
 
 
@@ -216,21 +218,23 @@ void m_kernel_start(void) {
     m_trap_function(); // Should never reach here; if it does, trap
 }
 
+static void wake_task(m_tcb_t *task_tcb, uint32_t wake_reason){
+    task_tcb->wake_reason = wake_reason;
+    task_tcb->addr_of_waiting = NULL;
+    task_tcb->state = TASK_READY;
+    if(task_tcb->priority < current_tcb->priority){
+        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+    }
+}
+
 void SysTick_Handler(void) {
     tick_count++; // Increment the global tick count on each SysTick interrupt
-    bool should_preempt = false; // Flag to track if any higher priority task was woken
     for(uint32_t i = 0; i < task_count; i++){
+        uint32_t primask = m_enter_critical_section();
         if(tcbs[i].state == TASK_BLOCKED && (m_kernel_get_tick_count() - tcbs[i].sleep_time > tcbs[i].num_of_ticks_asked)){
-            tcbs[i].wake_reason = TIMED_OUT;
-            tcbs[i].addr_of_waiting = NULL;
-            tcbs[i].state = TASK_READY;
-            if (tcbs[i].priority < current_tcb->priority) {
-                should_preempt = true; // A higher priority task has been woken up
-            }
+            wake_task(&tcbs[i], TIMED_OUT);
         }
-    }
-    if (should_preempt) {
-        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Switch now instead of waiting for time slice
+        m_exit_critical_section(primask);
     }
     // Only the running task uses up its turn. It can already be 0 if this tick lands between m_task_yield clearing it and PendSV
     if (current_tcb->ticks_left_in_turn > 0) {

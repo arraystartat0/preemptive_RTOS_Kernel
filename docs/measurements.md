@@ -20,7 +20,7 @@ Everything waiting for an oscilloscope and logic analyzer, to be done in one ses
 |---|---|---|---|---|---|---|---|
 | 1 | 4 | A busy, more important task starves a less important one | One pin per task | Logic analyzer | | | |
 | 2 | 4 | Equal tasks take turns of `M_TIME_SLICE_TICKS` | Two busy tasks, one pin each | Logic analyzer | | | |
-| 3 | 5 | Longest time interrupts stay masked | Pin high inside the critical section | Oscilloscope | | | |
+| 3 | 5 | Longest time interrupts stay masked, as a fixed part plus a cost per task | Pin high while `select_next_task` is masked. Repeat with 4 and 20 tasks | Oscilloscope | | | |
 | 4 | 5 | Giving a semaphore from an ISR until the waiting task runs | Pin high in the ISR, low in the task | Oscilloscope | | | |
 | 5 | 5 | Priority inversion **before** inheritance: how long High waits | One pin each for Low, Medium, High and "mutex held" | Logic analyzer | | | |
 | 6 | 5 | The same **after** inheritance | Same setup and same Medium workload as row 5 | Logic analyzer | | | |
