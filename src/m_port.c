@@ -17,6 +17,11 @@ typedef struct {
     uint32_t priority; // smaller = higher
     uint32_t ticks_left_in_turn;
     uint32_t queue_position;
+    void     *addr_of_waiting;
+    enum {
+        TIMED_OUT,
+        OBTAINED
+    } wake_reason;
     enum {
         TASK_READY,
         TASK_BLOCKED
@@ -70,6 +75,8 @@ static void setup_task_stack(uint32_t slot_num, uint32_t priority, void(*task_fu
     tcbs[slot_num].priority = priority;
     tcbs[slot_num].ticks_left_in_turn = M_TIME_SLICE_TICKS; // Initialize the time slice for the task
     tcbs[slot_num].queue_position = 0; // Initialize the queue position for round-robin scheduling
+    tcbs[slot_num].wake_reason = TIMED_OUT;
+    tcbs[slot_num].addr_of_waiting = NULL;
 }
 
 static void task_yield_work(void){
@@ -214,6 +221,8 @@ void SysTick_Handler(void) {
     bool should_preempt = false; // Flag to track if any higher priority task was woken
     for(uint32_t i = 0; i < task_count; i++){
         if(tcbs[i].state == TASK_BLOCKED && (m_kernel_get_tick_count() - tcbs[i].sleep_time > tcbs[i].num_of_ticks_asked)){
+            tcbs[i].wake_reason = TIMED_OUT;
+            tcbs[i].addr_of_waiting = NULL;
             tcbs[i].state = TASK_READY;
             if (tcbs[i].priority < current_tcb->priority) {
                 should_preempt = true; // A higher priority task has been woken up
@@ -247,6 +256,7 @@ void m_task_delay(uint32_t ticks){
     current_tcb->sleep_time = m_kernel_get_tick_count();
     current_tcb->num_of_ticks_asked = ticks;
     current_tcb->state = TASK_BLOCKED;
+    current_tcb->addr_of_waiting = NULL;
     task_yield_work();
     m_exit_critical_section(primask);
 }

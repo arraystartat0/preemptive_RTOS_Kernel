@@ -77,8 +77,8 @@ The switching, delays, priorities and launch order were tested on the board, wit
 tasks. The methods and results are in the [Phase 2](docs/phase-2-notes.md),
 [Phase 3](docs/phase-3-notes.md) and [Phase 4](docs/phase-4-notes.md) notes.
 
-The kernel itself takes about 1.4 KB of flash (unoptimized build). It uses 540 bytes of RAM
-for each task you allow, nearly all of it stack, plus another 540 bytes for its own idle task.
+The kernel itself takes about 1.4 KB of flash (unoptimized build). It uses 544 bytes of RAM
+for each task you allow, nearly all of it stack, plus another 544 bytes for its own idle task.
 
 ---
 
@@ -412,7 +412,7 @@ Set in your `m_kernel_config.h`:
 |---|---|---|
 | `M_CORE_CLOCK_HZ` | CPU clock speed in Hz | Must be an exact multiple of `M_TICK_RATE_HZ` |
 | `M_TICK_RATE_HZ` | Ticks per second | Clock ÷ tick rate must be between 2 and 16,777,216 |
-| `M_MAX_TASKS` | The most tasks you can create. Each reserves 540 bytes of RAM, and the idle task takes 540 more. | At least 1, and it must fit in RAM |
+| `M_MAX_TASKS` | The most tasks you can create. Each reserves 544 bytes of RAM, and the idle task takes 544 more. | At least 1, and it must fit in RAM |
 | `M_TIME_SLICE_TICKS` | How many ticks a task runs before another of equal priority gets a turn. Shorter is more responsive, longer spends less time switching. 10 is a reasonable start. | At least 1 |
 
 The stack size (512 bytes) is fixed inside `m_port.c` for now.

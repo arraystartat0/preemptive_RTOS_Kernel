@@ -77,12 +77,15 @@ for 6–8 tasks, but there is no room to be careless.
 ## Status
 
 **Phases 0 to 4 and the PLL task are done, verified on hardware** (Phase 4 on 2026-12-28).
-Image: **6012 text / 100 data / 4088 bss**. Three tasks at priority 1 sleep with
+Image: **6012 text / 100 data / 4104 bss**. Three tasks at priority 1 sleep with
 `m_task_delay`: `blink` (LD2, sends `A` every 2 s), `count` (sends `B`) and `countC` (sends
 `C`), both every 100 ms. Serial shows about 20 `BC` pairs per `A`.
 
 **Phase 5, step 1 (critical sections) is done.** On 2026-12-29 the board passed nesting, entering
-with interrupts already masked, the masked-interrupts trap and the demo. **Next: step 2.**
+with interrupts already masked, the masked-interrupts trap and the demo.
+
+**Step 2 (reasons for blocking) is written and builds, but hasn't run on the board.** Check that the demo
+still prints about 20 `BC` pairs per `A` before relying on it. **Next: step 3.**
 
 **Phase 5 scope, decided 2026-12-29:** take and lock have timeouts, an ISR can give a semaphore,
 and a task can hold more than one mutex.
@@ -157,8 +160,11 @@ Not loaded automatically. Read the matching section before working on:
 **The scheduler today, all in `m_port.c`:**
 
 - `m_tcb_t` holds `saved_sp`, `sleep_time` (the start tick), `num_of_ticks_asked`, `priority`,
-  `ticks_left_in_turn`, `queue_position` and `state` (`TASK_READY` or `TASK_BLOCKED`).
-  28 bytes. Running is implied by `current_tcb`.
+  `ticks_left_in_turn`, `queue_position`, `addr_of_waiting` (the object it's blocked on, `NULL` for a
+  delay), `wake_reason` (`TIMED_OUT` or `OBTAINED`) and `state` (`TASK_READY` or `TASK_BLOCKED`).
+  32 bytes. Running is implied by `current_tcb`.
+- **Whoever wakes a task writes `wake_reason`, clears `addr_of_waiting`, then sets `TASK_READY` last.**
+- Asking for `UINT32_MAX` ticks means wait forever: SysTick's `>` can never be true.
 - **A lower priority number is more important.** `IDLE_PRIORITY` is `UINT32_MAX`.
 - `tcbs[M_MAX_TASKS + 1]` and `task_stacks[M_MAX_TASKS + 1]` are matched by row. The idle task
   has the last slot, `M_MAX_TASKS`, and isn't counted in `task_count`.
@@ -187,8 +193,8 @@ Not loaded automatically. Read the matching section before working on:
 
 **What Phase 5 runs into:**
 
-- **SysTick wakes any BLOCKED task whose time has passed.** A task blocked on a semaphore has
-  old time fields, so SysTick would wake it. It needs a way to tell the two apart.
+- **Anything that blocks a task must set its time fields too**, or SysTick wakes it using the times
+  left from its last delay.
 - **Making a task READY needs the preemption check**, which today exists only inside
   `SysTick_Handler`. Giving a semaphore or unlocking a mutex needs it too.
 - **Pending PendSV with interrupts masked doesn't switch until they are unmasked.** A task that
