@@ -245,6 +245,15 @@ void SysTick_Handler(void) {
     }
 }
 
+// caller must always be in a critical section to call this.
+static void block_curr_task(void *what_to_wait_on, uint32_t num_of_ticks){
+    current_tcb->sleep_time = m_kernel_get_tick_count();
+    current_tcb->num_of_ticks_asked = num_of_ticks;
+    current_tcb->state = TASK_BLOCKED;
+    current_tcb->addr_of_waiting = what_to_wait_on;
+    task_yield_work();
+}
+
 void m_task_delay(uint32_t ticks){
     if (!m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK()) {
         __BKPT(0); // Trigger a breakpoint for debugging purposes
@@ -257,11 +266,7 @@ void m_task_delay(uint32_t ticks){
         return; // No delay needed for zero ticks
     }
     uint32_t primask = m_enter_critical_section();
-    current_tcb->sleep_time = m_kernel_get_tick_count();
-    current_tcb->num_of_ticks_asked = ticks;
-    current_tcb->state = TASK_BLOCKED;
-    current_tcb->addr_of_waiting = NULL;
-    task_yield_work();
+    block_curr_task(NULL, ticks);
     m_exit_critical_section(primask);
 }
 
@@ -283,3 +288,74 @@ void m_exit_critical_section(uint32_t primask_val){
     __set_PRIMASK(primask_val);
     __ISB(); // make cpu throw away what was fetched and start again with new PRIMASK
 }
+
+void m_sem_create(m_sem_t *sem, uint32_t count){
+    if (sem == NULL){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    sem->count = count;
+}
+
+// caller must be in crit section
+// todo: understand the pointer stuff going on here lwk confused but its late. AGENTS IGNORE UNTIL SORTING TODOS.
+static m_tcb_t* waiter_search(void *sem_addr){
+    m_tcb_t *found_task = NULL;
+    for (uint32_t i = 0; i < task_count; i++){
+        if(tcbs[i].addr_of_waiting == sem_addr){
+            if(found_task == NULL || (tcbs[i].priority < found_task->priority)){
+                found_task = &tcbs[i];
+            } else if(tcbs[i].priority == found_task->priority){
+                if(m_kernel_get_tick_count() - tcbs[i].sleep_time > m_kernel_get_tick_count() - found_task->sleep_time){
+                    found_task = &tcbs[i];
+                }
+            }
+        }
+    }
+    return found_task;
+}
+
+bool m_sem_take(m_sem_t *sem, uint32_t timeout_ticks){
+    if (sem == NULL || !m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK()){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    uint32_t primask = m_enter_critical_section();
+    if(sem->count > 0){
+        sem->count--;
+        m_exit_critical_section(primask);
+        return true;
+    } else if (timeout_ticks == 0){
+        m_exit_critical_section(primask);
+        return false;
+    } else {
+        block_curr_task(sem, timeout_ticks);
+        m_exit_critical_section(primask);
+    }
+    if (current_tcb->wake_reason == OBTAINED){
+        return true;
+    }
+    return false;
+}
+
+void m_sem_give(m_sem_t *sem){
+    if (sem == NULL){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    uint32_t primask = m_enter_critical_section();
+    m_tcb_t *found_task = waiter_search(sem);
+    if (found_task != NULL){
+        wake_task(found_task, OBTAINED);
+    } else {
+        sem->count++;
+    }
+    m_exit_critical_section(primask);
+}
+
