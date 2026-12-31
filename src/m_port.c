@@ -359,3 +359,55 @@ void m_sem_give(m_sem_t *sem){
     m_exit_critical_section(primask);
 }
 
+void m_mutex_create(m_mutex_t *mutex){
+    if (mutex == NULL){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    mutex->owner = NULL;
+}
+
+bool m_mutex_lock(m_mutex_t *mutex, uint32_t timeout_ticks){
+    if (mutex == NULL || !m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK() || mutex->owner == current_tcb){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    uint32_t primask = m_enter_critical_section();
+    if(mutex->owner == NULL){
+        mutex->owner = current_tcb;
+        m_exit_critical_section(primask);
+        return true;
+    } else if (timeout_ticks == 0){
+        m_exit_critical_section(primask);
+        return false;
+    } else {
+        block_curr_task(mutex, timeout_ticks);
+        m_exit_critical_section(primask);
+    }
+    if (current_tcb->wake_reason == OBTAINED){
+        return true;
+    }
+    return false;
+}
+
+void m_mutex_unlock(m_mutex_t *mutex){
+    if (mutex == NULL || !m_kernel_is_running() || __get_IPSR() != 0 || !(mutex->owner == current_tcb)){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    uint32_t primask = m_enter_critical_section();
+    m_tcb_t *found_task = waiter_search(mutex);
+    if(found_task != NULL){
+        mutex->owner = found_task;
+        wake_task(found_task, OBTAINED);
+    } else {
+        mutex->owner = NULL;
+    }
+    m_exit_critical_section(primask);
+}

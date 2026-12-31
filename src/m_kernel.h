@@ -37,3 +37,11 @@ typedef struct {
 void m_sem_create(m_sem_t *sem, uint32_t count);
 bool m_sem_take(m_sem_t *sem, uint32_t timeout_ticks);
 void m_sem_give(m_sem_t *sem);
+
+typedef struct {
+    void *owner;
+} m_mutex_t;
+
+void m_mutex_create(m_mutex_t *mutex);
+bool m_mutex_lock(m_mutex_t *mutex, uint32_t timeout_ticks);
+void m_mutex_unlock(m_mutex_t *mutex);
