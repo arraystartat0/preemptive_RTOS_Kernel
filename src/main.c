@@ -20,6 +20,8 @@ extern uint32_t _edata;  // end address for the .data section
 extern uint8_t _sbss; // Start of .bss in RAM
 extern uint8_t _ebss; // End of .bss in RAM
 
+static m_mutex_t test;
+
 static bool is_data_properly_initialized(void) {
     // Test 1: Fail if .data range is zero or inverted
     if (&_sdata >= &_edata) {
@@ -47,6 +49,7 @@ static bool is_bss_properly_zeroed(void) {
     return true; // Success: The entire .bss section is clean and zeroed
 }
 
+#if 0 // the three-task demo, off while testing priority inversion
 static void blink(void) {
     for (;;){
         gpio_write_pin(GPIOA, 5, GPIO_HIGH); // Set PA5 high
@@ -74,6 +77,46 @@ static void countC(void) {
         m_task_delay(M_MS_TO_TICKS(100)); // Delay for 100 milliseconds
     }
 }
+#endif
+
+// Priority inversion demo. Low holds the mutex while it works, then sleeps for good.
+static void low(void) {
+    volatile uint32_t counter = 0;
+    if(m_mutex_lock(&test, M_MS_TO_TICKS(200))){
+        for (uint32_t i = 0; i < 100000; i++){
+            counter++;
+        }
+        m_mutex_unlock(&test);
+    }
+    for (;;){
+        m_task_delay(M_MS_TO_TICKS(1000)); // a task must never return
+    }
+}
+
+static void medium(void){
+    m_task_delay(M_MS_TO_TICKS(10));
+    uint32_t tick_count = m_kernel_get_tick_count();
+    while(m_kernel_get_tick_count() - tick_count < M_MS_TO_TICKS(500)){
+        // do nothing
+    }
+    for (;;){
+        m_task_delay(M_MS_TO_TICKS(1000)); // a task must never return
+    }
+}
+
+volatile uint32_t high_wait_ticks = 0;
+
+static void high(void){
+    m_task_delay(M_MS_TO_TICKS(5));
+    uint32_t tick_count = m_kernel_get_tick_count();
+    if(m_mutex_lock(&test, M_WAIT_FOREVER)){
+        high_wait_ticks = m_kernel_get_tick_count() - tick_count;
+        m_mutex_unlock(&test);
+    }
+    for (;;){
+        m_task_delay(M_MS_TO_TICKS(1000)); // a task must never return
+    }
+}
 
 int main(void){
     // Verify that the startup code correctly cleared RAM for .bss
@@ -93,9 +136,13 @@ int main(void){
     uart2_init();
     // todo: understand what this does: and why we couldn't just use printf earlier.
     setvbuf(stdout, NULL, _IONBF, 0);   
-    m_task_create(1U, blink);
-    m_task_create(1U, count);
-    m_task_create(1U, countC);
+    m_mutex_create(&test);
+    // m_task_create(1U, blink);
+    // m_task_create(1U, count);
+    // m_task_create(1U, countC);
+    m_task_create(3U, low);
+    m_task_create(2U, medium);
+    m_task_create(1U, high);
     printf("Booting RTOS Kernel\r\n");  
     printf("Made by Maneet Bhatt\r\n");  
     m_kernel_start();

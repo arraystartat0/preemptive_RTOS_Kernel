@@ -84,9 +84,14 @@ Image: **6032 text / 100 data / 4104 bss**. Three tasks at priority 1 sleep with
 **Phase 5, step 1 (critical sections) is done.** On 2026-12-29 the board passed nesting, entering
 with interrupts already masked, the masked-interrupts trap and the demo.
 
-**Steps 2 (reasons for blocking) and 3 (`wake_task`) are written and build, but haven't run on the board.**
-Check that the demo still prints about 20 `BC` pairs per `A`, for each commit in turn, before testing
-step 4. **Next: step 4.**
+**Steps 2 to 5 (reasons for blocking, `wake_task`, semaphore, mutex without inheritance) are written. Step 6
+(priority inversion) ran on the board on 2027-01-01:** High waited 527 ms with Medium busy for 500 ms, and
+27 ms without Medium. That run covers blocking on a mutex, the handover in unlock, and `wake_task`.
+
+**Not tested on the board yet:** the three-task demo since step 1 (it's inside `#if 0` in `main.c`, and should
+still print about 20 `BC` pairs per `A`), everything about the semaphore, and the mutex's timeouts and traps.
+Skipped for now (user's decision, 2027-01-01), so look there first if something built on them misbehaves.
+**Next: step 7.**
 
 **Phase 5 scope, decided 2026-12-29:** take and lock have timeouts, an ISR can give a semaphore,
 and a task can hold more than one mutex.
