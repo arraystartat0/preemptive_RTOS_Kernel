@@ -20,9 +20,9 @@ Everything waiting for an oscilloscope and logic analyzer, to be done in one ses
 |---|---|---|---|---|---|---|---|
 | 1 | 4 | A busy, more important task starves a less important one | One pin per task | Logic analyzer | | | |
 | 2 | 4 | Equal tasks take turns of `M_TIME_SLICE_TICKS` | Two busy tasks, one pin each | Logic analyzer | | | |
-| 3 | 5 | Longest time interrupts stay masked | Pin high inside the critical section | Oscilloscope | | | |
+| 3 | 5 | Longest time interrupts stay masked, as a fixed part plus a cost per task | Pin high while `select_next_task` is masked. Repeat with 4 and 20 tasks | Oscilloscope | | | |
 | 4 | 5 | Giving a semaphore from an ISR until the waiting task runs | Pin high in the ISR, low in the task | Oscilloscope | | | |
-| 5 | 5 | Priority inversion **before** inheritance: how long High waits | One pin each for Low, Medium, High and "mutex held" | Logic analyzer | | | |
+| 5 | 5 | Priority inversion **before** inheritance: how long High waits | One pin each for Low, Medium, High and "mutex held" | Logic analyzer | `priority-inversion` | 527 ms with Medium busy for 500 ms, 27 ms without Medium | |
 | 6 | 5 | The same **after** inheritance | Same setup and same Medium workload as row 5 | Logic analyzer | | | |
 | 7 | 5 | A timeout wakes the task on time | Pin high while waiting, on a semaphore nobody gives | Logic analyzer | | | |
 | 8 | 6 | Context switch time | `DWT->CYCCNT`, confirmed with a pin | Oscilloscope | | | |
@@ -41,3 +41,4 @@ Results from GDB, tick counts or `DWT->CYCCNT` go here, so the scope can confirm
 
 | Date | Row | Method | Result |
 |---|---|---|---|
+| 2027-01-01 | 5 | Tick count before and after High's `m_mutex_lock`, read in GDB. `-O0`, 1 ms tick | **527 ms** with Medium busy for 500 ms, **27 ms** without Medium. The difference is exactly Medium's run |

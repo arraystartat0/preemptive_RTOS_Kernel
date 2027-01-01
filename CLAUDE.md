@@ -77,14 +77,26 @@ for 6–8 tasks, but there is no room to be careless.
 ## Status
 
 **Phases 0 to 4 and the PLL task are done, verified on hardware** (Phase 4 on 2026-12-28).
-Image: **5876 text / 100 data / 4088 bss**. Three tasks at priority 1 sleep with
+Image: **6032 text / 100 data / 4104 bss**. Three tasks at priority 1 sleep with
 `m_task_delay`: `blink` (LD2, sends `A` every 2 s), `count` (sends `B`) and `countC` (sends
 `C`), both every 100 ms. Serial shows about 20 `BC` pairs per `A`.
 
-**Next: Phase 5**, step 1 (critical sections). No code written yet.
+**Phase 5, step 1 (critical sections) is done.** On 2026-12-29 the board passed nesting, entering
+with interrupts already masked, the masked-interrupts trap and the demo.
+
+**Steps 2 to 5 (reasons for blocking, `wake_task`, semaphore, mutex without inheritance) are written. Step 6
+(priority inversion) ran on the board on 2027-01-01:** High waited 527 ms with Medium busy for 500 ms, and
+27 ms without Medium. That run covers blocking on a mutex, the handover in unlock, and `wake_task`.
+
+**Not tested on the board yet:** the three-task demo since step 1 (it's inside `#if 0` in `main.c`, and should
+still print about 20 `BC` pairs per `A`), everything about the semaphore, and the mutex's timeouts and traps.
+Skipped for now (user's decision, 2027-01-01), so look there first if something built on them misbehaves.
+**Next: step 7.**
 
 **Phase 5 scope, decided 2026-12-29:** take and lock have timeouts, an ISR can give a semaphore,
 and a task can hold more than one mutex.
+Critical sections save and restore `PRIMASK` (the caller keeps the value) instead of using a nesting
+counter, so they are safe when interrupts are already masked. Leaving without entering can't be detected.
 
 **Phases renumbered the same day.** Queues and the stack overflow check moved into Phase 5,
 Phase 6 is measurements and the demo, and Phase 7 is fault handlers, `assert` and cleanup. There is
@@ -154,8 +166,17 @@ Not loaded automatically. Read the matching section before working on:
 **The scheduler today, all in `m_port.c`:**
 
 - `m_tcb_t` holds `saved_sp`, `sleep_time` (the start tick), `num_of_ticks_asked`, `priority`,
-  `ticks_left_in_turn`, `queue_position` and `state` (`TASK_READY` or `TASK_BLOCKED`).
-  28 bytes. Running is implied by `current_tcb`.
+  `ticks_left_in_turn`, `queue_position`, `addr_of_waiting` (the object it's blocked on, `NULL` for a
+  delay), `wake_reason` (`TIMED_OUT` or `OBTAINED`) and `state` (`TASK_READY` or `TASK_BLOCKED`).
+  32 bytes. Running is implied by `current_tcb`.
+- **`wake_task(tcb, reason)` is the only way to make a blocked task READY.** It writes `wake_reason`,
+  clears `addr_of_waiting`, sets `TASK_READY` last, and pends PendSV if the task is strictly more
+  important than `current_tcb`. The caller must hold a critical section that also covers its check that
+  the task is still BLOCKED. Otherwise a give and a timeout could both wake it.
+- **`select_next_task` masks interrupts for its whole search**, so an ISR can't wake a task whose slot was
+  already passed. Masked time grows with the task count. It is measured in Phase 6. If it is too long,
+  the options are `BASEPRI`, then a READY list per priority.
+- Asking for `UINT32_MAX` ticks means wait forever: SysTick's `>` can never be true.
 - **A lower priority number is more important.** `IDLE_PRIORITY` is `UINT32_MAX`.
 - `tcbs[M_MAX_TASKS + 1]` and `task_stacks[M_MAX_TASKS + 1]` are matched by row. The idle task
   has the last slot, `M_MAX_TASKS`, and isn't counted in `task_count`.
@@ -167,10 +188,15 @@ Not loaded automatically. Read the matching section before working on:
   0, `select_next_task` refills it and moves the task to the back of the line by copying
   `next_queue_position`. A preempted task still has ticks left, so it keeps its place and resumes.
 - **`next_queue_position` changes only in `select_next_task`.** That runs in PendSV, where nothing
-  can interrupt it halfway. `m_task_yield` just sets `ticks_left_in_turn` to 0. Moving the
-  counter into the yield would be a race.
-- *Switch now* is answered by whoever pends PendSV: `m_task_yield`, `m_task_delay` (through
-  yield), and `SysTick_Handler`, either because a **strictly** more important task woke or
+  can interrupt it halfway. `task_yield_work` just sets `ticks_left_in_turn` to 0. Moving
+  the counter into it would be a race.
+- **`task_yield_work` is `static` and unchecked, for kernel code.** `m_task_yield` is the public
+  version: it checks the caller, then calls it.
+- **To block a task:** enter, write the TCB, call `task_yield_work`, leave. PendSV stays pending while
+  masked, and the switch happens at leave, which is why leave ends with an `ISB`. With the yield after
+  leave, a tick in between made the task yield a second time when it woke.
+- *Switch now* is answered by whoever pends PendSV: `m_task_yield` and `m_task_delay` (through
+  `task_yield_work`), and `SysTick_Handler`, either because a **strictly** more important task woke or
   because the running task used up its turn.
 - `m_kernel_start` points `current_tcb` at idle and calls `select_next_task()` to choose the
   first task.
@@ -179,19 +205,12 @@ Not loaded automatically. Read the matching section before working on:
 
 **What Phase 5 runs into:**
 
-- **SysTick wakes any BLOCKED task whose time has passed.** A task blocked on a semaphore has
-  old time fields, so SysTick would wake it. It needs a way to tell the two apart.
-- **Making a task READY needs the preemption check**, which today exists only inside
-  `SysTick_Handler`. Giving a semaphore or unlocking a mutex needs it too.
+- **Anything that blocks a task must set its time fields too**, or SysTick wakes it using the times
+  left from its last delay.
 - **Pending PendSV with interrupts masked doesn't switch until they are unmasked.** A task that
   marks itself BLOCKED inside a critical section keeps running until it leaves it.
-- **`m_task_delay` writes the TCB with no protection.** The time fields must be written before
-  `state`, and nothing makes the compiler keep that order. GCC 15.2 does, at `-O0` and `-O2`.
 - **Priority inheritance changes `priority` while tasks run**, so the original value has to be
   kept somewhere.
-- **An ISR giving a semaphore can interrupt `select_next_task`**, which until now nothing could.
-  If it wakes a task whose slot was already searched, and that task is less important than the
-  outgoing `current_tcb`, no switch is pended and a still less important task can run.
 - **A timeout and a give can hit the same waiter.** Exactly one may win, and the task has to learn
   which.
 - **Holding several mutexes:** unlocking one can't just restore the original priority, because
@@ -233,7 +252,7 @@ Not loaded automatically. Read the matching section before working on:
 
 **Already known about later phases:**
 
-- **Phase 5:** `gpio_init_output` is read-modify-write, so it needs the critical section.
+- `gpio_init_output` is read-modify-write, so it uses a critical section.
   `gpio_write_pin` uses `BSRR`/`BRR` and doesn't.
 - **Phase 7:** `HardFault_Handler` must pick MSP or PSP from EXC_RETURN bit 2 first thing,
   before a prologue moves MSP.
@@ -312,7 +331,7 @@ preemptive_rtos_kernel/
 │   ├── gpio.c/.h   (gpio_init_output, gpio_write_pin; pin is an index, not a mask)
 │   ├── main.c      (.data/.bss acceptance checks, the three demo tasks, kernel start)
 │   ├── m_kernel.h  (PUBLIC: M_MS_TO_TICKS, M_TICKS_TO_MS, m_task_create, m_kernel_start,
-│   │                m_task_delay, m_task_yield, m_kernel_get_tick_count, m_kernel_is_running)
+│   │                m_task_delay, m_task_yield, m_enter/m_exit_critical_section, m_kernel_get_tick_count, m_kernel_is_running)
 │   ├── m_kernel_config.h (user-written: M_CORE_CLOCK_HZ = HCLK_HZ, M_TICK_RATE_HZ, M_MAX_TASKS, M_TIME_SLICE_TICKS)
 │   ├── m_port.c    (stacks, TCBs, select_next_task, task create/delay/yield, idle, start, SVC/PendSV/SysTick handlers; all state
 │   │                is static here)

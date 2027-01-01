@@ -17,6 +17,11 @@ typedef struct {
     uint32_t priority; // smaller = higher
     uint32_t ticks_left_in_turn;
     uint32_t queue_position;
+    void     *addr_of_waiting;
+    enum {
+        TIMED_OUT,
+        OBTAINED
+    } wake_reason;
     enum {
         TASK_READY,
         TASK_BLOCKED
@@ -70,6 +75,15 @@ static void setup_task_stack(uint32_t slot_num, uint32_t priority, void(*task_fu
     tcbs[slot_num].priority = priority;
     tcbs[slot_num].ticks_left_in_turn = M_TIME_SLICE_TICKS; // Initialize the time slice for the task
     tcbs[slot_num].queue_position = 0; // Initialize the queue position for round-robin scheduling
+    tcbs[slot_num].wake_reason = TIMED_OUT;
+    tcbs[slot_num].addr_of_waiting = NULL;
+}
+
+static void task_yield_work(void){
+    current_tcb->ticks_left_in_turn = 0;
+    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
+    __DSB(); // Data Synchronization Barrier to ensure all memory accesses are complete before switching tasks
+    __ISB(); // Instruction Synchronization Barrier to ensure all instructions are completed before switching tasks
 }
 
 void m_task_create(uint32_t priority, void (*task_function)(void)) {
@@ -87,16 +101,13 @@ void m_task_create(uint32_t priority, void (*task_function)(void)) {
 }
 
 void m_task_yield(void) {
-    if (!m_kernel_is_running() || __get_IPSR() != 0) {
+    if (!m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK()) {
         __BKPT(0); // Trigger a breakpoint for debugging purposes
         while(1) {
             // Infinite loop to halt execution
         }
     }
-    current_tcb->ticks_left_in_turn = 0;
-    SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Trigger PendSV for context switching
-    __DSB(); // Data Synchronization Barrier to ensure all memory accesses are complete before switching tasks
-    __ISB(); // Instruction Synchronization Barrier to ensure all instructions are completed before switching tasks
+    task_yield_work();
 }
 
 __attribute__((naked)) void SVC_Handler(void) {
@@ -117,6 +128,7 @@ __attribute__((naked)) void SVC_Handler(void) {
 static uint32_t next_queue_position = 0; // Goes up by one each time a task joins the back of the line. A lower queue_position means a longer wait
 
 __attribute__((used)) static void select_next_task(void) {
+    uint32_t primask = m_enter_critical_section();
     m_tcb_t *best_task = NULL;
     if(current_tcb->ticks_left_in_turn == 0){
         next_queue_position++; // The next position at the back of the line
@@ -141,6 +153,7 @@ __attribute__((used)) static void select_next_task(void) {
     } else {
         current_tcb = &tcbs[M_MAX_TASKS]; // No ready tasks, switch to idle task
     }
+    m_exit_critical_section(primask);
 }
 
 
@@ -205,19 +218,23 @@ void m_kernel_start(void) {
     m_trap_function(); // Should never reach here; if it does, trap
 }
 
+static void wake_task(m_tcb_t *task_tcb, uint32_t wake_reason){
+    task_tcb->wake_reason = wake_reason;
+    task_tcb->addr_of_waiting = NULL;
+    task_tcb->state = TASK_READY;
+    if(task_tcb->priority < current_tcb->priority){
+        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+    }
+}
+
 void SysTick_Handler(void) {
     tick_count++; // Increment the global tick count on each SysTick interrupt
-    bool should_preempt = false; // Flag to track if any higher priority task was woken
     for(uint32_t i = 0; i < task_count; i++){
+        uint32_t primask = m_enter_critical_section();
         if(tcbs[i].state == TASK_BLOCKED && (m_kernel_get_tick_count() - tcbs[i].sleep_time > tcbs[i].num_of_ticks_asked)){
-            tcbs[i].state = TASK_READY;
-            if (tcbs[i].priority < current_tcb->priority) {
-                should_preempt = true; // A higher priority task has been woken up
-            }
+            wake_task(&tcbs[i], TIMED_OUT);
         }
-    }
-    if (should_preempt) {
-        SCB->ICSR = SCB_ICSR_PENDSVSET_Msk; // Switch now instead of waiting for time slice
+        m_exit_critical_section(primask);
     }
     // Only the running task uses up its turn. It can already be 0 if this tick lands between m_task_yield clearing it and PendSV
     if (current_tcb->ticks_left_in_turn > 0) {
@@ -228,8 +245,17 @@ void SysTick_Handler(void) {
     }
 }
 
+// caller must always be in a critical section to call this.
+static void block_curr_task(void *what_to_wait_on, uint32_t num_of_ticks){
+    current_tcb->sleep_time = m_kernel_get_tick_count();
+    current_tcb->num_of_ticks_asked = num_of_ticks;
+    current_tcb->state = TASK_BLOCKED;
+    current_tcb->addr_of_waiting = what_to_wait_on;
+    task_yield_work();
+}
+
 void m_task_delay(uint32_t ticks){
-    if (!m_kernel_is_running() || __get_IPSR() != 0) {
+    if (!m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK()) {
         __BKPT(0); // Trigger a breakpoint for debugging purposes
         while(1) {
             // Infinite loop to halt execution
@@ -239,10 +265,9 @@ void m_task_delay(uint32_t ticks){
         m_task_yield();
         return; // No delay needed for zero ticks
     }
-    current_tcb->sleep_time = m_kernel_get_tick_count();
-    current_tcb->num_of_ticks_asked = ticks;
-    current_tcb->state = TASK_BLOCKED;
-    m_task_yield(); // Yield the CPU to allow other tasks to run while this task is blocked
+    uint32_t primask = m_enter_critical_section();
+    block_curr_task(NULL, ticks);
+    m_exit_critical_section(primask);
 }
 
 uint32_t m_kernel_get_tick_count(void) {
@@ -251,4 +276,138 @@ uint32_t m_kernel_get_tick_count(void) {
 
 bool m_kernel_is_running(void) {
     return kernel_running;
+}
+
+uint32_t m_enter_critical_section(void){
+    uint32_t primask_val = __get_PRIMASK();
+    __disable_irq();
+    return primask_val;
+}
+
+void m_exit_critical_section(uint32_t primask_val){
+    __set_PRIMASK(primask_val);
+    __ISB(); // make cpu throw away what was fetched and start again with new PRIMASK
+}
+
+void m_sem_create(m_sem_t *sem, uint32_t count){
+    if (sem == NULL){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    sem->count = count;
+}
+
+// caller must be in crit section
+// todo: understand the pointer stuff going on here lwk confused but its late. AGENTS IGNORE UNTIL SORTING TODOS.
+static m_tcb_t* waiter_search(void *sem_addr){
+    m_tcb_t *found_task = NULL;
+    for (uint32_t i = 0; i < task_count; i++){
+        if(tcbs[i].addr_of_waiting == sem_addr){
+            if(found_task == NULL || (tcbs[i].priority < found_task->priority)){
+                found_task = &tcbs[i];
+            } else if(tcbs[i].priority == found_task->priority){
+                if(m_kernel_get_tick_count() - tcbs[i].sleep_time > m_kernel_get_tick_count() - found_task->sleep_time){
+                    found_task = &tcbs[i];
+                }
+            }
+        }
+    }
+    return found_task;
+}
+
+bool m_sem_take(m_sem_t *sem, uint32_t timeout_ticks){
+    if (sem == NULL || !m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK()){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    uint32_t primask = m_enter_critical_section();
+    if(sem->count > 0){
+        sem->count--;
+        m_exit_critical_section(primask);
+        return true;
+    } else if (timeout_ticks == 0){
+        m_exit_critical_section(primask);
+        return false;
+    } else {
+        block_curr_task(sem, timeout_ticks);
+        m_exit_critical_section(primask);
+    }
+    if (current_tcb->wake_reason == OBTAINED){
+        return true;
+    }
+    return false;
+}
+
+void m_sem_give(m_sem_t *sem){
+    if (sem == NULL){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    uint32_t primask = m_enter_critical_section();
+    m_tcb_t *found_task = waiter_search(sem);
+    if (found_task != NULL){
+        wake_task(found_task, OBTAINED);
+    } else {
+        sem->count++;
+    }
+    m_exit_critical_section(primask);
+}
+
+void m_mutex_create(m_mutex_t *mutex){
+    if (mutex == NULL){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    mutex->owner = NULL;
+}
+
+bool m_mutex_lock(m_mutex_t *mutex, uint32_t timeout_ticks){
+    if (mutex == NULL || !m_kernel_is_running() || __get_IPSR() != 0 || __get_PRIMASK() || mutex->owner == current_tcb){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    uint32_t primask = m_enter_critical_section();
+    if(mutex->owner == NULL){
+        mutex->owner = current_tcb;
+        m_exit_critical_section(primask);
+        return true;
+    } else if (timeout_ticks == 0){
+        m_exit_critical_section(primask);
+        return false;
+    } else {
+        block_curr_task(mutex, timeout_ticks);
+        m_exit_critical_section(primask);
+    }
+    if (current_tcb->wake_reason == OBTAINED){
+        return true;
+    }
+    return false;
+}
+
+void m_mutex_unlock(m_mutex_t *mutex){
+    if (mutex == NULL || !m_kernel_is_running() || __get_IPSR() != 0 || !(mutex->owner == current_tcb)){
+        __BKPT(0); // Trigger a breakpoint for debugging purposes
+        while(1) {
+            // Infinite loop to halt execution
+        }
+    }
+    uint32_t primask = m_enter_critical_section();
+    m_tcb_t *found_task = waiter_search(mutex);
+    if(found_task != NULL){
+        mutex->owner = found_task;
+        wake_task(found_task, OBTAINED);
+    } else {
+        mutex->owner = NULL;
+    }
+    m_exit_critical_section(primask);
 }

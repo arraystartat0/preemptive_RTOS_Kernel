@@ -8,8 +8,9 @@ its own endless loop with its own stack, and the kernel switches between them on
 The tasks don't have to cooperate or know about each other.
 
 **Current state:** the kernel runs tasks by priority on real hardware, and a waiting task uses no
-CPU time. There are no locks, semaphores or queues yet, so it isn't ready for use in a real
-project. You can already build it, run it and follow how it works.
+CPU time. Critical sections protect short pieces of code, but there are no locks, semaphores or
+queues yet, so it isn't ready for use in a real project. You can already build it, run it and
+follow how it works.
 
 - [Why this exists](#why-this-exists)
 - [Scope](#scope)
@@ -66,6 +67,7 @@ of half-tested ones.
 |---|---|
 | Fixed priorities: a more important task interrupts a less important one as soon as it wakes | Changing a task's priority while it runs |
 | Blocking delays: a waiting task uses no CPU time | Locks, semaphores or queues |
+| Critical sections that can be nested | |
 | Tasks of equal priority take turns, for as long as you configure | Measured timing, such as what each switch costs |
 | As many tasks as you configure, each with its own 512-byte stack | Different stack sizes for different tasks |
 | An interrupted task resumes with its registers and local variables intact | Stack overflow detection |
@@ -75,8 +77,8 @@ The switching, delays, priorities and launch order were tested on the board, wit
 tasks. The methods and results are in the [Phase 2](docs/phase-2-notes.md),
 [Phase 3](docs/phase-3-notes.md) and [Phase 4](docs/phase-4-notes.md) notes.
 
-The kernel itself takes about 1.4 KB of flash (unoptimized build). It uses 540 bytes of RAM
-for each task you allow, nearly all of it stack, plus another 540 bytes for its own idle task.
+The kernel itself takes about 1.4 KB of flash (unoptimized build). It uses 544 bytes of RAM
+for each task you allow, nearly all of it stack, plus another 544 bytes for its own idle task.
 
 ---
 
@@ -229,15 +231,16 @@ int main(void) {
 - **A task that never waits blocks everything less important than it.** Those tasks never run.
   Give long-running work the least important priority, and have the others wait with
   `m_task_delay()`.
-- **Don't delay or yield with interrupts disabled.** The switch can't happen until they are
-  enabled again, so the task carries on running when it should be waiting.
+- **Don't delay or yield inside a critical section**, or with interrupts disabled any other way.
+  The switch couldn't happen, so the kernel stops at a breakpoint instead.
 - **Don't give tasks pointers to `main`'s local variables.** Starting the kernel discards
   `main`'s stack. Use `static` or global variables.
 - **Keep stack use small.** Each task has 512 bytes, 64 of which are needed to save its
   registers. Nothing detects an overflow yet, so avoid `printf` and large local arrays in
   tasks.
-- **Shared data isn't protected.** A switch can happen in the middle of `x++`. Until locks
-  exist, let only one task write to each shared variable.
+- **Shared data isn't protected for you.** A switch can happen in the middle of `x++`. Put
+  short updates to shared data inside a
+  [critical section](#m_enter_critical_section-and-m_exit_critical_section).
 - **The kernel owns SysTick, SVC and PendSV.** Defining any of those handlers yourself gives
   a `multiple definition` link error.
 - **Don't start the kernel with interrupts disabled.** It causes a HardFault.
@@ -250,7 +253,9 @@ With no debugger attached, the chip ends up in its HardFault handler instead.
 | What you see | Likely cause |
 |---|---|
 | Stops in `m_task_create` | A `NULL` function, the reserved priority `UINT32_MAX`, more than `M_MAX_TASKS` tasks, or the kernel is already running |
-| Stops in `m_task_delay` or `m_task_yield` | Called before `m_kernel_start()`, or from an interrupt handler |
+| Stops in `m_task_delay` or `m_task_yield` | Called before `m_kernel_start()`, from an interrupt handler, or with interrupts disabled, such as inside a critical section |
+| Everything stops, including the tick | A critical section was entered but never left |
+| Build warning: `ignoring return value of 'm_enter_critical_section'` | The returned value has to be kept and passed to `m_exit_critical_section` |
 | A task never runs | A more important task never waits |
 | Build error: `too few arguments to function 'm_task_create'` | Code written before priorities. The priority is now the first argument. |
 | Stops in `m_kernel_start` | No tasks were created |
@@ -272,6 +277,7 @@ Everything here comes from `m_kernel.h`. Public names start with `m_` or `M_`.
 | [`m_kernel_start`](#m_kernel_start) | Start running tasks | `main`, once |
 | [`m_task_delay`](#m_task_delay) | Wait without using CPU time | Tasks |
 | [`m_task_yield`](#m_task_yield) | Let another task run now | Tasks |
+| [`m_enter_critical_section`, `m_exit_critical_section`](#m_enter_critical_section-and-m_exit_critical_section) | Protect a short piece of code | Anywhere |
 | [`m_kernel_get_tick_count`](#m_kernel_get_tick_count) | Read the time in ticks | Anywhere |
 | [`m_kernel_is_running`](#m_kernel_is_running) | Check whether the kernel has started | Anywhere |
 | [`M_MS_TO_TICKS`, `M_TICKS_TO_MS`](#time-conversion) | Convert between milliseconds and ticks | Anywhere |
@@ -321,7 +327,8 @@ give the time in milliseconds.
 - `m_task_delay(0)` is the same as `m_task_yield()`.
 - Don't pass `UINT32_MAX`. The task would never wake.
 
-Stops at a breakpoint if called before `m_kernel_start()` or from an interrupt handler.
+Stops at a breakpoint if called before `m_kernel_start()`, from an interrupt handler, or with
+interrupts disabled.
 
 ### `m_task_yield`
 
@@ -332,7 +339,34 @@ void m_task_yield(void);
 Ends the calling task's turn, so other tasks of the **same** priority can run. If there are none
 ready, the calling task carries on. Less important tasks don't run: use `m_task_delay` to let them in.
 
-Stops at a breakpoint if called before `m_kernel_start()` or from an interrupt handler.
+Stops at a breakpoint if called before `m_kernel_start()`, from an interrupt handler, or with
+interrupts disabled.
+
+### `m_enter_critical_section` and `m_exit_critical_section`
+
+```c
+uint32_t m_enter_critical_section(void);
+void m_exit_critical_section(uint32_t prev_state);
+```
+
+Code between the two can't be interrupted by another task or by an interrupt handler. Keep the
+value that enter returns, and pass it to exit:
+
+```c
+uint32_t state = m_enter_critical_section();
+shared_count++;
+m_exit_critical_section(state);
+```
+
+- **They can be nested.** Exit puts interrupts back as they were at the matching enter, so an
+  inner exit doesn't turn them on too early. Use a separate variable for each enter.
+- **Every way out must go through exit**, including an early `return`. Otherwise interrupts stay
+  off and the kernel stops switching tasks.
+- **Keep them short.** Nothing else runs in the meantime, and the tick is late.
+- Don't delay or yield inside one.
+- They also work before `m_kernel_start()`.
+
+The kernel can't detect an exit without a matching enter, or one given the wrong value.
 
 ### `m_kernel_get_tick_count`
 
@@ -378,7 +412,7 @@ Set in your `m_kernel_config.h`:
 |---|---|---|
 | `M_CORE_CLOCK_HZ` | CPU clock speed in Hz | Must be an exact multiple of `M_TICK_RATE_HZ` |
 | `M_TICK_RATE_HZ` | Ticks per second | Clock ÷ tick rate must be between 2 and 16,777,216 |
-| `M_MAX_TASKS` | The most tasks you can create. Each reserves 540 bytes of RAM, and the idle task takes 540 more. | At least 1, and it must fit in RAM |
+| `M_MAX_TASKS` | The most tasks you can create. Each reserves 544 bytes of RAM, and the idle task takes 544 more. | At least 1, and it must fit in RAM |
 | `M_TIME_SLICE_TICKS` | How many ticks a task runs before another of equal priority gets a turn. Shorter is more responsive, longer spends less time switching. 10 is a reasonable start. | At least 1 |
 
 The stack size (512 bytes) is fixed inside `m_port.c` for now.
@@ -387,7 +421,7 @@ The stack size (512 bytes) is fixed inside `m_port.c` for now.
 
 | Phase | Addition |
 |---|---|
-| 5 | Critical sections, semaphore, mutex, message queues |
+| 5 | Semaphore, mutex, message queues |
 
 ---
 
